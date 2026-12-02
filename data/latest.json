@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-02T09:50:17.992502+09:00",
+  "generated_at": "2026-12-02T10:00:09.753010+09:00",
   "target_date": "2026-12-01",
   "backfill_business_days": 10,
   "sources": {
@@ -923,11 +923,11 @@
         {
           "date": "2026-12-01",
           "values": {
-            "WTI": 86.2,
+            "WTI": 86.18,
             "Brent": 91.82,
-            "천연가스": 3.517,
-            "Gold": 3615.6,
-            "구리": 5.569
+            "천연가스": 3.519,
+            "Gold": 3609.4,
+            "구리": 5.5615
           },
           "carried_forward": false,
           "carried_columns": [],
@@ -1067,11 +1067,7 @@
       "2026-12-01"
     ]
   },
-  "admitted_this_run": {
-    "미국증시/Phili 반도체": [
-      "2026-12-01"
-    ]
-  },
+  "admitted_this_run": {},
   "held_intraday": {
     "해외주요국증시/Nikkei 225": [
       "2026-12-02"
