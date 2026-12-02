@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-01T20:59:35.755359+09:00",
-  "target_date": "2026-11-30",
+  "generated_at": "2026-12-02T09:46:21.025186+09:00",
+  "target_date": "2026-12-01",
   "backfill_business_days": 10,
   "sources": {
     "미국증시/Dow Jones": "Yahoo Finance ^DJI",
@@ -26,10 +26,6 @@
     "국내채권/KR 10Y": "ECOS 817Y002 국고채(10년)",
     "국내채권/SB 3Y(AA-)": "ECOS 817Y002 회사채(3년, AA-)",
     "국내채권/CP91": "ECOS 817Y002 CP(91일)",
-    "미국채/US 2Y": "U.S. Treasury daily yield curve CSV",
-    "미국채/US 5Y": "U.S. Treasury daily yield curve CSV",
-    "미국채/US 10Y": "U.S. Treasury daily yield curve CSV",
-    "미국채/US 30Y": "U.S. Treasury daily yield curve CSV",
     "환율/달러/원": "Yahoo Finance KRW=X",
     "환율/유로/원": "Yahoo Finance EURKRW=X",
     "환율/엔/원": "Yahoo Finance JPYKRW=X",
@@ -53,13 +49,27 @@
       ],
       "rows": [
         {
+          "date": "2026-12-01",
+          "values": {
+            "Dow Jones": 50935.33,
+            "Nasdaq": 24800.05,
+            "S&P 500": 7404.2,
+            "Phili 반도체": null,
+            "Russell 2000": 2766.06,
+            "VIX": 19.26
+          },
+          "carried_forward": false,
+          "carried_columns": [],
+          "pending_columns": []
+        },
+        {
           "date": "2026-11-30",
           "values": {
             "Dow Jones": 50823.73,
             "Nasdaq": 24479.21,
             "S&P 500": 7344.73,
-            "Phili 반도체": 9438.71,
-            "Russell 2000": null,
+            "Phili 반도체": null,
+            "Russell 2000": 2751.26,
             "VIX": 21.96
           },
           "carried_forward": false,
@@ -72,8 +82,8 @@
             "Dow Jones": 50774.94,
             "Nasdaq": 24129.5,
             "S&P 500": 7297.49,
-            "Phili 반도체": 9186.71,
-            "Russell 2000": null,
+            "Phili 반도체": null,
+            "Russell 2000": 2750.3,
             "VIX": 23.81
           },
           "carried_forward": false,
@@ -86,8 +96,8 @@
             "Dow Jones": 50182.95,
             "Nasdaq": 23585.8,
             "S&P 500": 7182.78,
-            "Phili 반도체": 8774.86,
-            "Russell 2000": null,
+            "Phili 반도체": null,
+            "Russell 2000": 2704.06,
             "VIX": 28.29
           },
           "carried_forward": true,
@@ -95,7 +105,7 @@
             "Dow Jones",
             "Nasdaq",
             "S&P 500",
-            "Phili 반도체",
+            "Russell 2000",
             "VIX"
           ],
           "pending_columns": []
@@ -106,8 +116,8 @@
             "Dow Jones": 50182.95,
             "Nasdaq": 23585.8,
             "S&P 500": 7182.78,
-            "Phili 반도체": 8774.86,
-            "Russell 2000": null,
+            "Phili 반도체": null,
+            "Russell 2000": 2704.06,
             "VIX": 28.29
           },
           "carried_forward": false,
@@ -120,8 +130,8 @@
             "Dow Jones": 50018.7,
             "Nasdaq": 23733.54,
             "S&P 500": 7201.09,
-            "Phili 반도체": 8832.5,
-            "Russell 2000": null,
+            "Phili 반도체": null,
+            "Russell 2000": 2684.94,
             "VIX": 26.36
           },
           "carried_forward": false,
@@ -134,8 +144,8 @@
             "Dow Jones": 49595.31,
             "Nasdaq": 24089.56,
             "S&P 500": 7237.17,
-            "Phili 반도체": 9588.05,
-            "Russell 2000": null,
+            "Phili 반도체": null,
+            "Russell 2000": 2669.66,
             "VIX": 26.62
           },
           "carried_forward": false,
@@ -148,8 +158,8 @@
             "Dow Jones": 48147.33,
             "Nasdaq": 22617.73,
             "S&P 500": 6910.39,
-            "Phili 반도체": 8408.59,
-            "Russell 2000": null,
+            "Phili 반도체": null,
+            "Russell 2000": 2581.79,
             "VIX": 35.89
           },
           "carried_forward": false,
@@ -162,8 +172,8 @@
             "Dow Jones": 49097.06,
             "Nasdaq": 23879.2,
             "S&P 500": 7175.83,
-            "Phili 반도체": 9419.72,
-            "Russell 2000": null,
+            "Phili 반도체": null,
+            "Russell 2000": 2655.11,
             "VIX": 28.44
           },
           "carried_forward": false,
@@ -176,23 +186,9 @@
             "Dow Jones": 50198.17,
             "Nasdaq": 24429.88,
             "S&P 500": 7323.63,
-            "Phili 반도체": 9652.8,
-            "Russell 2000": null,
+            "Phili 반도체": null,
+            "Russell 2000": 2714.31,
             "VIX": 24.56
-          },
-          "carried_forward": false,
-          "carried_columns": [],
-          "pending_columns": []
-        },
-        {
-          "date": "2026-11-17",
-          "values": {
-            "Dow Jones": 50759.42,
-            "Nasdaq": 24328.38,
-            "S&P 500": 7340.53,
-            "Phili 반도체": 9642.88,
-            "Russell 2000": null,
-            "VIX": 25.46
           },
           "carried_forward": false,
           "carried_columns": [],
@@ -211,6 +207,24 @@
         "대만"
       ],
       "rows": [
+        {
+          "date": "2026-12-01",
+          "values": {
+            "유로스톡스50": null,
+            "영국": null,
+            "상해종합": 3653.22,
+            "항셍": 22800.89,
+            "홍콩 H": 7676.59,
+            "Nikkei 225": 60355.85,
+            "대만": 41540.04
+          },
+          "carried_forward": false,
+          "carried_columns": [],
+          "pending_columns": [
+            "유로스톡스50",
+            "영국"
+          ]
+        },
         {
           "date": "2026-11-30",
           "values": {
@@ -347,21 +361,6 @@
           "carried_forward": false,
           "carried_columns": [],
           "pending_columns": []
-        },
-        {
-          "date": "2026-11-17",
-          "values": {
-            "유로스톡스50": 6212.11,
-            "영국": 10689.9,
-            "상해종합": 3584.58,
-            "항셍": 23508.17,
-            "홍콩 H": 7904.37,
-            "Nikkei 225": 58860.43,
-            "대만": 40092.11
-          },
-          "carried_forward": false,
-          "carried_columns": [],
-          "pending_columns": []
         }
       ]
     },
@@ -374,6 +373,19 @@
         "K밸류업"
       ],
       "rows": [
+        {
+          "date": "2026-12-01",
+          "values": {
+            "KOSPI": 5284.58,
+            "KOSPI 200": 820.56,
+            "KOSDAQ": 731.72,
+            "KOSDAQ 150": 1223.98,
+            "K밸류업": 2554.74
+          },
+          "carried_forward": false,
+          "carried_columns": [],
+          "pending_columns": []
+        },
         {
           "date": "2026-11-30",
           "values": {
@@ -490,19 +502,6 @@
           "carried_forward": false,
           "carried_columns": [],
           "pending_columns": []
-        },
-        {
-          "date": "2026-11-17",
-          "values": {
-            "KOSPI": 4968.48,
-            "KOSPI 200": 770.74,
-            "KOSDAQ": 650.06,
-            "KOSDAQ 150": 1064.21,
-            "K밸류업": 2404.11
-          },
-          "carried_forward": false,
-          "carried_columns": [],
-          "pending_columns": []
         }
       ]
     },
@@ -515,6 +514,19 @@
         "CP91"
       ],
       "rows": [
+        {
+          "date": "2026-12-01",
+          "values": {
+            "KR 2Y": 3.721,
+            "KR 3Y": 3.693,
+            "KR 10Y": 3.86,
+            "SB 3Y(AA-)": 4.354,
+            "CP91": 3.93
+          },
+          "carried_forward": false,
+          "carried_columns": [],
+          "pending_columns": []
+        },
         {
           "date": "2026-11-30",
           "values": {
@@ -626,19 +638,6 @@
             "KR 3Y": 3.736,
             "KR 10Y": 3.975,
             "SB 3Y(AA-)": 4.409,
-            "CP91": 3.88
-          },
-          "carried_forward": false,
-          "carried_columns": [],
-          "pending_columns": []
-        },
-        {
-          "date": "2026-11-17",
-          "values": {
-            "KR 2Y": 3.727,
-            "KR 3Y": 3.725,
-            "KR 10Y": 3.966,
-            "SB 3Y(AA-)": 4.402,
             "CP91": 3.88
           },
           "carried_forward": false,
@@ -767,18 +766,6 @@
           "carried_forward": false,
           "carried_columns": [],
           "pending_columns": []
-        },
-        {
-          "date": "2026-11-17",
-          "values": {
-            "US 2Y": 4.8,
-            "US 5Y": 4.9,
-            "US 10Y": 5.1,
-            "US 30Y": 5.46
-          },
-          "carried_forward": false,
-          "carried_columns": [],
-          "pending_columns": []
         }
       ]
     },
@@ -791,6 +778,19 @@
         "달러/엔"
       ],
       "rows": [
+        {
+          "date": "2026-12-01",
+          "values": {
+            "달러/원": 1323.98,
+            "유로/원": 1441.52,
+            "엔/원": 8.2894,
+            "유로/달러": 1.0883,
+            "달러/엔": 159.61
+          },
+          "carried_forward": false,
+          "carried_columns": [],
+          "pending_columns": []
+        },
         {
           "date": "2026-11-30",
           "values": {
@@ -907,19 +907,6 @@
           "carried_forward": false,
           "carried_columns": [],
           "pending_columns": []
-        },
-        {
-          "date": "2026-11-17",
-          "values": {
-            "달러/원": 1335.67,
-            "유로/원": 1467.45,
-            "엔/원": 8.3714,
-            "유로/달러": 1.0998,
-            "달러/엔": 159.52
-          },
-          "carried_forward": false,
-          "carried_columns": [],
-          "pending_columns": []
         }
       ]
     },
@@ -932,6 +919,19 @@
         "구리"
       ],
       "rows": [
+        {
+          "date": "2026-12-01",
+          "values": {
+            "WTI": 86.14,
+            "Brent": 91.82,
+            "천연가스": 3.517,
+            "Gold": 3618.6,
+            "구리": 5.5675
+          },
+          "carried_forward": false,
+          "carried_columns": [],
+          "pending_columns": []
+        },
         {
           "date": "2026-11-30",
           "values": {
@@ -1048,46 +1048,42 @@
           "carried_forward": false,
           "carried_columns": [],
           "pending_columns": []
-        },
-        {
-          "date": "2026-11-17",
-          "values": {
-            "WTI": 86.01,
-            "Brent": 93.14,
-            "천연가스": 3.208,
-            "Gold": 3864.2,
-            "구리": 5.976
-          },
-          "carried_forward": false,
-          "carried_columns": [],
-          "pending_columns": []
         }
       ]
     }
   },
-  "skipped_dates": {},
-  "failed_columns": {
-    "미국증시": {
-      "Russell 2000": "최근 40일 데이터 없음 (^RUT)"
-    }
-  },
-  "pending_cells": {},
-  "admitted_this_run": {
-    "해외주요국증시/항셍": [
-      "2026-12-01"
-    ],
-    "해외주요국증시/홍콩 H": [
+  "skipped_dates": {
+    "미국채": [
       "2026-12-01"
     ]
   },
-  "held_intraday": {
-    "미국증시/VIX": [
-      "2026-12-01"
-    ],
+  "failed_columns": {
+    "미국증시": {
+      "Phili 반도체": "최근 40일 데이터 없음 (^SOX)"
+    }
+  },
+  "pending_cells": {
     "해외주요국증시/유로스톡스50": [
       "2026-12-01"
     ],
     "해외주요국증시/영국": [
+      "2026-12-01"
+    ]
+  },
+  "admitted_this_run": {
+    "미국증시/Dow Jones": [
+      "2026-12-01"
+    ],
+    "미국증시/Nasdaq": [
+      "2026-12-01"
+    ],
+    "미국증시/S&P 500": [
+      "2026-12-01"
+    ],
+    "미국증시/Russell 2000": [
+      "2026-12-01"
+    ],
+    "미국증시/VIX": [
       "2026-12-01"
     ],
     "환율/달러/원": [
@@ -1121,9 +1117,48 @@
       "2026-12-01"
     ]
   },
+  "held_intraday": {
+    "해외주요국증시/Nikkei 225": [
+      "2026-12-02"
+    ],
+    "국내증시/KOSPI": [
+      "2026-12-02"
+    ],
+    "국내증시/KOSPI 200": [
+      "2026-12-02"
+    ],
+    "국내증시/KOSDAQ": [
+      "2026-12-02"
+    ],
+    "국내증시/KOSDAQ 150": [
+      "2026-12-02"
+    ],
+    "국내증시/K밸류업": [
+      "2026-12-02"
+    ],
+    "환율/달러/원": [
+      "2026-12-02"
+    ],
+    "환율/유로/원": [
+      "2026-12-02"
+    ],
+    "환율/엔/원": [
+      "2026-12-02"
+    ],
+    "환율/유로/달러": [
+      "2026-12-02"
+    ],
+    "환율/달러/엔": [
+      "2026-12-02"
+    ]
+  },
   "carried_by_calendar": {},
-  "warnings": [],
+  "warnings": [
+    "해외주요국증시: 목표일 2026-12-01 부분 게시 — 대기 유로스톡스50, 영국. 다음 실행에서 그 칸만 채워진다.",
+    "미국채: 목표일 2026-12-01 아직 미수신 — 행 보류. 다음 실행에서 채워지면 그때 게시된다."
+  ],
   "errors": [
-    "미국증시/Russell 2000: 최근 40일 데이터 없음 (^RUT)"
+    "미국증시/Phili 반도체: 최근 40일 데이터 없음 (^SOX)",
+    "미국채: HTTPError: 404 Client Error: Not Found for url: https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/2026/all?type=daily_treasury_yield_curve&field_tdr_date_value=2026&page&_format=csv"
   ]
 }
