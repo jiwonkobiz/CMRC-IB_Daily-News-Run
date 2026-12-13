@@ -576,28 +576,69 @@ def yahoo_series(table: str, mapping: dict[str, str]) -> dict[str, dict[date, fl
     end = datetime.now(KST).date() + timedelta(days=2)
     start = end - timedelta(days=FETCH_CALENDAR_DAYS)
 
-    df = yf.download(
-        tickers, start=start.isoformat(), end=end.isoformat(),
-        progress=False, auto_adjust=False, group_by="column",
-    )
-    if df is None or df.empty:
-        raise RuntimeError("yfinance 응답이 비어 있음")
+    def points_from(close, ticker: str) -> dict[date, float]:
+        if close is None:
+            return {}
+        try:
+            s = close[ticker]
+        except (KeyError, TypeError, IndexError):
+            s = close
+        if hasattr(s, "columns"):   # 티커가 빠진 DataFrame 이 그대로 온 경우
+            if ticker not in s.columns:
+                return {}
+            s = s[ticker]
+        try:
+            s = s.dropna()
+        except AttributeError:
+            return {}
+        return {idx.date(): float(v) for idx, v in s.items()}
 
-    close = df["Close"]
+    def download(wanted: list[str]):
+        df = yf.download(
+            wanted, start=start.isoformat(), end=end.isoformat(),
+            progress=False, auto_adjust=False, group_by="column",
+        )
+        if df is None or df.empty or "Close" not in df:
+            return None
+        return df["Close"]
+
+    # 묶음 요청이 통째로 실패해도 컬럼별 단독 재요청으로 떨어진다.
+    # Yahoo 의 일시적 빈 응답은 "기다리면 낫는" 미수신이지 구조적으로
+    # 죽은 컬럼이 아니다. mark_failed 로 찍으면 build_rows 가 store 에
+    # 멀쩡히 쌓인 과거 값까지 버려서, 한 번의 빈 응답에 컬럼이 사라진다
+    # (Nasdaq 실종 사고). 빈 컬럼은 비워 둔 채 돌려주면 store 값이 그대로
+    # 게시되고, 목표일 값이 없을 때만 대기 칸으로 남는다.
+    try:
+        close = download(tickers)
+    except Exception:
+        close = None
+
     out: dict[str, dict[date, float]] = {}
     for col, ticker in mapping.items():
-        try:
-            s = close[ticker] if len(tickers) > 1 else close
-        except KeyError:
-            mark_failed(table, col, f"티커 {ticker} 응답 없음")
-            out[col] = {}
-            continue
-        s = s.dropna()
-        out[col] = {idx.date(): float(v) for idx, v in s.items()}
-        notes[f"{table}/{col}"] = f"Yahoo Finance {ticker}"
-        if not out[col]:
-            # 하루 이틀 지연이면 과거분은 남는다. 40일이 통째로 비면 티커가 죽은 것.
-            mark_failed(table, col, f"최근 {FETCH_CALENDAR_DAYS}일 데이터 없음 ({ticker})")
+        pts = points_from(close, ticker)
+        if not pts:
+            # 묶음 응답에서 한 티커만 NaN 으로 오는 경우가 있어 단독으로 한 번 더.
+            try:
+                pts = points_from(download([ticker]), ticker)
+            except Exception as exc:
+                warnings.append(
+                    f"{table}/{col}: Yahoo 단독 재요청 실패 ({ticker}, "
+                    f"{type(exc).__name__}) — store 기존 값 유지"
+                )
+        out[col] = pts
+        if pts:
+            notes[f"{table}/{col}"] = f"Yahoo Finance {ticker}"
+        else:
+            warnings.append(
+                f"{table}/{col}: Yahoo 응답 비어 있음 ({ticker}) — "
+                f"죽은 컬럼이 아니라 미수신으로 두고 store 기존 값 유지, "
+                f"다음 실행에서 재시도"
+            )
+
+    if not any(out.values()):
+        # 전부 비면 수집 실패로 올린다. 그래야 캘린더 근거 이월이
+        # 소스 사망일에 켜지지 않는다. store 행 자체는 그대로 게시된다.
+        raise RuntimeError("yfinance 응답이 비어 있음 (전 티커 단독 재요청 포함)")
     return out
 
 
