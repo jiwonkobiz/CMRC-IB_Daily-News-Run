@@ -1,5 +1,5 @@
-requests>=2.31
-yfinance>=0.2.40
-pykrx>=1.0.45
-pandas>=2.0
+requests>=2.31,<3
+yfinance>=0.2.40,<0.3
+pykrx>=1.0.45,<2
+pandas>=2.0,<3
 exchange_calendars

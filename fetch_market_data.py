@@ -159,7 +159,7 @@ MARKETS: dict[str, tuple[int, time]] = {
     "JP":     (0, time(16, 30)),  # 도쿄 15:30 JST = 15:30 KST
     "TW":     (0, time(15, 0)),   # 타이베이 13:30 = 14:30 KST
     "KR":     (0, time(16, 0)),   # 한국 15:30
-    "US":     (1, time(6, 0)),    # 뉴욕 16:00 ET = 익일 05:00/06:00 KST
+    "US":     (1, time(6, 30)),   # 뉴욕 16:00 ET = 익일 05:00/06:00 KST (표준시에도 30분 여유)
     "USBOND": (1, time(7, 30)),   # 재무부 수익률곡선 게시
     "FX":     (1, time(6, 0)),    # 뉴욕 마감 기준
     "COMMO":  (1, time(6, 0)),    # NYMEX/COMEX 정산
@@ -430,11 +430,31 @@ def load_store() -> dict[str, dict[str, dict[date, float]]]:
             parsed: dict[date, float] = {}
             for k, v in pts.items():
                 try:
-                    parsed[date.fromisoformat(k)] = float(v)
+                    d = date.fromisoformat(k)
+                    # 주말 날짜 바는 버린다. 원자재 선물 일요일 저녁 세션이
+                    # 일요일로 찍혀 들어온 것이라, 남겨 두면 월요일 휴장 때
+                    # 금요일 값 대신 일요일 값이 이월된다.
+                    if d.weekday() < 5:
+                        parsed[d] = float(v)
                 except (ValueError, TypeError):
                     continue
             out[table][col] = parsed
     return out
+
+
+def _write_json_atomic(path: Path, payload: dict) -> None:
+    """임시 파일에 쓰고 rename 으로 교체한다.
+
+    실행 도중 죽어도 깨진 JSON 이 남지 않는다. 임시 파일은 같은 디렉터리에
+    둬야 rename 이 원자적이다(다른 파일시스템이면 복사가 된다).
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    try:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def save_store(store: dict[str, dict[str, dict[date, float]]], now: datetime) -> None:
@@ -449,10 +469,7 @@ def save_store(store: dict[str, dict[str, dict[date, float]]], now: datetime) ->
             for table, cols in store.items()
         },
     }
-    STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    STORE_PATH.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    _write_json_atomic(STORE_PATH, payload)
 
 
 def merge_into_store(
@@ -474,6 +491,11 @@ def merge_into_store(
             continue
         col_store = bucket.setdefault(col, {})
         for d, v in pts.items():
+            if d.weekday() >= 5:
+                # 주말 바는 적립하지 않는다(원자재 일요일 세션 등).
+                # 행은 평일만 만들므로 쓸 곳이 없고, 이월 경로로 새어
+                # 월요일 행을 오염시킬 수만 있다.
+                continue
             key = f"{table}/{col}"
             if now < session_final(market, d):
                 held.setdefault(key, []).append(d.isoformat())
@@ -776,16 +798,36 @@ def _ecos_key() -> str:
     return key
 
 
+def _ecos_body(api_key: str, url: str, what: str) -> dict:
+    """ECOS 응답 본문. 오류 응답을 빈 결과로 삼키지 않는다.
+
+    ECOS 는 인증 실패·호출 한도 초과도 HTTP 200 에 RESULT 코드로 실어
+    보낸다. 그걸 "조회 결과 없음"으로 뭉개면 원인 파악이 안 된다.
+    INFO-200(해당 데이터 없음)만 빈 결과로 인정하고, 나머지는 코드와
+    메시지를 실어 예외로 올린다. API 키가 URL 경로에 들어가므로
+    예외 메시지에는 URL 을 절대 넣지 않는다(traceback 에 키가 찍힌다).
+    """
+    try:
+        res = requests.get(url, timeout=30)
+        res.raise_for_status()
+        body = res.json()
+    except Exception as exc:
+        raise RuntimeError(f"ECOS {what} 호출 실패: {type(exc).__name__}") from None
+    result = body.get("RESULT") if isinstance(body, dict) else None
+    if isinstance(result, dict):
+        code = str(result.get("CODE", ""))
+        if code == "INFO-200":
+            return {}
+        msg = str(result.get("MESSAGE", "")).replace(api_key, "***")
+        raise RuntimeError(f"ECOS {what} 오류 ({code}): {msg}")
+    return body
+
+
 def _ecos_items(api_key: str, stat_code: str) -> dict[str, str]:
     url = f"https://ecos.bok.or.kr/api/StatisticItemList/{api_key}/json/kr/1/500/{stat_code}"
-    res = requests.get(url, timeout=30)
-    res.raise_for_status()
-    body = res.json()
+    body = _ecos_body(api_key, url, f"항목목록 {stat_code}")
     if "StatisticItemList" not in body:
-        raise RuntimeError(
-            f"ECOS 항목목록 응답 이상 ({stat_code}): "
-            f"{json.dumps(body, ensure_ascii=False)[:300]}"
-        )
+        raise RuntimeError(f"ECOS 항목목록 응답 이상 ({stat_code}): 본문 키 {sorted(body)}")
     return {r["ITEM_NAME"].strip(): r["ITEM_CODE"] for r in body["StatisticItemList"]["row"]}
 
 
@@ -794,16 +836,19 @@ def _ecos_daily(api_key: str, stat: str, item: str, start: str, end: str) -> dic
         f"https://ecos.bok.or.kr/api/StatisticSearch/{api_key}/json/kr/1/200/"
         f"{stat}/D/{start}/{end}/{item}"
     )
-    res = requests.get(url, timeout=30)
-    res.raise_for_status()
-    body = res.json()
+    body = _ecos_body(api_key, url, f"시계열 {stat}/{item}")
     if "StatisticSearch" not in body:
-        return {}
-    return {
-        datetime.strptime(r["TIME"], "%Y%m%d").date(): float(r["DATA_VALUE"])
-        for r in body["StatisticSearch"]["row"]
-        if r.get("DATA_VALUE") not in (None, "")
-    }
+        return {}          # INFO-200: 해당 기간 데이터 없음
+    out: dict[date, float] = {}
+    for r in body["StatisticSearch"]["row"]:
+        raw = r.get("DATA_VALUE")
+        if raw in (None, ""):
+            continue
+        try:
+            out[datetime.strptime(r["TIME"], "%Y%m%d").date()] = float(raw)
+        except (KeyError, TypeError, ValueError):
+            warnings.append(f"ECOS {stat}/{item}: 해석 불가 행 건너뜀 ({r.get('TIME')}: {raw!r})")
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -916,8 +961,13 @@ def fetch_us_rates():
             continue
         for col, src in mapping.items():
             raw = (r.get(src) or "").strip()
-            if raw:
+            if not raw:
+                continue
+            try:
                 out[col][d] = float(raw)
+            except ValueError:
+                # 셀 하나가 숫자가 아니라고 표 전체를 죽이지 않는다.
+                warnings.append(f"미국채/{col}: Treasury CSV 값 해석 불가 ({d}: {raw!r}) 건너뜀")
 
     for col in mapping:
         notes[f"미국채/{col}"] = "U.S. Treasury daily yield curve CSV"
@@ -958,6 +1008,12 @@ def resolve_cell(points: dict[date, float], d: date,
     if any(p > d for p in points):
         earlier = [p for p in points if p < d]
         if earlier:
+            # 소스가 d 를 지나갔다고 항상 휴장은 아니다. 하루만 값을
+            # 빠뜨리고 다음 날 재개한 경우도 이 모양이다. 캘린더가
+            # 개장이라고 하면 이월하지 말고 미수신(대기)으로 둔다.
+            # 판정 불가(None)면 기존대로 휴장으로 본다.
+            if market and market_closed(market, d) is False:
+                return None, MISSING, None
             e = max(earlier)
             return points[e], CARRIED, e   # 소스가 d 를 지나감 -> 진짜 휴장
         return None, EMPTY, None
@@ -1064,7 +1120,22 @@ def main() -> int:
         try:
             raw = fn()
             merge_into_store(store, name, raw, now)
-            fetched_tables.add(name)
+            # 예외가 없었다고 수집 성공이 아니다. 전 컬럼이 비었거나
+            # 오래된 값뿐이면 캘린더 근거 이월을 켜면 안 된다(소스가
+            # 죽은 날 휴장으로 오판해 이월하는 사고). 앵커가 있는 표는
+            # 앵커에, 없는 표는 어느 컬럼에든 최근 값이 있어야 성공이다.
+            anchor = TABLE_ANCHOR.get(name)
+            check_cols = [anchor] if anchor else list(raw)
+            recent = target - timedelta(days=10)
+            if any(raw.get(c) and max(raw[c]) >= recent for c in check_cols):
+                fetched_tables.add(name)
+            else:
+                errors.append(
+                    f"{name}: 수집 응답에 최근 값이 없음 "
+                    f"({'앵커 ' + anchor if anchor else '전 컬럼'} 기준) — "
+                    f"캘린더 이월 없이 store 기존 값만 게시"
+                )
+                log(f"  WARN {name}: 최근 값 없음, 수집 성공으로 치지 않음")
             detail = ", ".join(
                 f"{c}={len(v)}건/{max(v).isoformat() if v else '없음'}"
                 for c, v in store.get(name, {}).items()
@@ -1142,8 +1213,7 @@ def main() -> int:
         "errors": errors,
     }
 
-    OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    OUT_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_json_atomic(OUT_PATH, payload)
 
     if admitted:
         log("신규 적립:")
