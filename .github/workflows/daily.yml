@@ -62,12 +62,12 @@ jobs:
           python fetch_market_data.py
           code=$?
           echo "code=$code" >> "$GITHUB_OUTPUT"
-          if [ "$code" -eq 1 ]; then exit 1; fi
           exit 0
 
       - name: Commit result
+        if: always() && steps.fetch.outputs.code != ''
         run: |
-          git config user.name  "github-actions[bot]"
+          git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data/latest.json data/store.json
           if git diff --staged --quiet; then
@@ -94,9 +94,10 @@ jobs:
             data/latest.json
             data/store.json
           if-no-files-found: warn
-
-      - name: Flag incomplete target row
-        if: steps.fetch.outputs.code == '2'
+      
+      - name: Fail on incomplete fetch
+        if: always() && steps.fetch.outputs.code != '' && steps.fetch.outputs.code != '0'
         run: |
-          echo "::warning::목표일 행을 아직 게시하지 못한 표가 있다. \
+          echo "::error::수집 불완전(fetch code ${{ steps.fetch.outputs.code }}) — 목표일 행을 아직 게시하지 못한 표가 있다. \
           다음 실행에서 채워지면 자동으로 게시된다. latest.json 의 skipped_dates 확인."
+          exit 1
