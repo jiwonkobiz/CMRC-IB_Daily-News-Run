@@ -21,8 +21,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          - name: Install pykrx (KRX index history)
-          run: pip install "pykrx<2"
+      - name: Install pykrx (KRX index history)
+        run: pip install "pykrx<2"
       - name: Generate Gemini preview
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
