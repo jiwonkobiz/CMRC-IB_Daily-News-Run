@@ -5,7 +5,11 @@ GitHub Actions 안에서 돌며 docs/preview-gemini.html 만 만든다.
 현행 index.html(승인 카드 방식)은 건드리지 않는다. 품질 비교 후 전환 판단용.
 
 - 시장 데이터: data/latest.json (종가) + data/store.json (1D/1W/1M 히스토리.
-  latest는 최근 10행뿐이라 1M은 store 적립분으로 계산한다)
+  latest는 최근 10행뿐이라 1M은 store 적립분으로 계산한다).
+  단 차트가 있는 KOSPI/KOSDAQ(KRX 1년)와 US 10Y는 차트와 표가 같은
+  시계열 하나를 공유한다 — 그래프 기준과 1D/1W/1M 계산 기준이 어긋나지 않게.
+  단 KOSPI/KOSDAQ는 표(1D/1W/1M)와 1년 차트가 같은 KRX(pykrx) 1년
+  시계열(+store·latest 병합, 겹치면 latest>store>KRX)을 쓴다
 - 경제지표: Trading Economics 캘린더 (현행 스냅샷과 같은 5개 지표)
 - 레이아웃: 현행 index.html과 동일 구성 (2열, 차트 내장, 전일비/1D/1W/1M)
 - 헤드라인: 연합인포맥스 RSS + 더벨 공개 목록 페이지(가능할 때) + 금융 RSS 폴백
@@ -14,7 +18,7 @@ GitHub Actions 안에서 돌며 docs/preview-gemini.html 만 만든다.
 - Gemini에게는 기사 "번호"만 고르게 한다. 제목·링크는 원본에서 가져오므로
   링크 환각이 구조적으로 불가능하다.
 
-표준 라이브러리만 쓴다. 의존성 설치 불필요.
+표준 라이브러리 + pykrx(KRX 지수 히스토리, 없으면 store 폴백).
 사용법:
   python generate_preview.py                # 실제 실행 (GEMINI_API_KEY 필요)
   python generate_preview.py --fake         # 가짜 헤드라인+가짜 Gemini 응답으로 드라이런
@@ -143,15 +147,19 @@ def load_store_points(store_path):
         return {}
 
 
-def market_tables(latest, store_points=None, target_date=""):
+def market_tables(latest, store_points=None, target_date="", authoritative=None):
     """latest.json + store.json -> {area: 표시용 표} (종가, 전일비, 1D, 1W, 1M).
 
     latest는 최근 10행뿐이라 1M(21영업일 전)은 store 적립 히스토리로 계산한다.
     겹치는 날짜는 latest 우선. 기준일(target_date) 이후 값(장중 적립분)은
     종가 기준을 지키기 위해 버린다. 변동 오프셋은 현행 스냅샷과 같은
     1/5/21 영업일.
+
+    authoritative={(표, 컬럼)}인 컬럼은 차트와 공유하는 시계열이 기준이라
+    latest를 덮어쓰지 않는다. 표 종가가 차트 마지막 점과 정확히 같아진다.
     """
     store_points = store_points or {}
+    authoritative = authoritative or set()
     tables = {}
     src = latest.get("tables", {})
     cap = target_date or max(
@@ -170,10 +178,11 @@ def market_tables(latest, store_points=None, target_date=""):
                 for day, val in (store_cols.get(col) or {}).items():
                     if val is not None:
                         by_date[day] = val
-                for r in rows:  # 겹치는 날짜는 latest(최신 수집) 우선
-                    v = r.get("values", {}).get(col)
-                    if v is not None:
-                        by_date[r["date"]] = v
+                if (key, col) not in authoritative:
+                    for r in rows:  # 겹치는 날짜는 latest(최신 수집) 우선
+                        v = r.get("values", {}).get(col)
+                        if v is not None:
+                            by_date[r["date"]] = v
                 vals = sorted(((d, v) for d, v in by_date.items()
                                if not cap or d <= cap), reverse=True)
                 if not vals:
@@ -285,10 +294,12 @@ def validate_curation(raw_text, headlines):
 
 
 # ── 차트 (최근 1년) ──────────────────────────────────────────────
-# Yahoo chart API는 GitHub Actions(데이터센터 IP)에서 차단돼 차트가 비었다.
-# 그래서 1차 소스는 레포에 적립된 data/store.json(points[표][컬럼][날짜]=값)이고,
-# store가 1년치에 못 미치면 Stooq CSV로 과거 구간을 보완한다(겹치는 날짜는 store 우선).
-# 둘 다 실패하면 차트만 빼고 나머지는 그대로 발행한다(경고 로그).
+# 국내 지수(KOSPI/KOSDAQ)는 KRX(pykrx)가 원본이다. Yahoo로 긁으면 안 된다
+# (Actions 데이터센터 IP 차단도 있고, 국내 지수는 KRX가 맞는 소스다).
+# KRX 1년 시계열에 store 적립분을 병합하고, US 10Y는 store 적립분을 쓴다.
+# 그래도 1년치에 못 미치면 Stooq CSV로 과거 구간을 보완한다(store 우선).
+# 전부 실패하면 차트만 빼고 나머지는 그대로 발행한다(경고 로그).
+# 이 시계열은 표의 1D/1W/1M 계산에도 그대로 공유한다(unify_chart_history).
 CHART_STORE_KEYS = {  # 차트명 -> (store 표, store 컬럼, Stooq 심볼)
     "KOSPI": ("국내증시", "KOSPI", "^kospi"),
     "KOSDAQ": ("국내증시", "KOSDAQ", "^kosdaq"),
@@ -378,13 +389,61 @@ def fetch_krx_series(target_date=""):
     return out
 
 
-def fetch_charts(target_date="", store_path="data/store.json"):
-    """KRX 1년 히스토리 + store 병합(store 우선), 그래도 부족하면 Stooq."""
+def unified_kr_series(target_date="", store_points=None, latest=None):
+    """KOSPI/KOSDAQ 단일 기준 시계열: KRX 1년 + store + latest 병합.
+
+    표(종가·전일비·1D/1W/1M)와 차트가 이 시계열 하나를 공유하므로
+    두 곳의 종가·기준일이 어긋날 수 없다. 겹치는 날짜는
+    latest(최신 수집) > store(자체 적립) > KRX 순으로 우선한다.
+    기준일(target_date) 이후 값은 _clean_series가 잘라낸다.
+    store만으로 이미 1년치가 쌓였으면 KRX 호출을 생략한다.
+    """
+    store_points = store_points or {}
+    kr_table = store_points.get("국내증시") or {}
+    out = {name: _clean_series((kr_table.get(name) or {}).items(), target_date)
+           for name in KRX_INDEX_CODES}
+    if any(len(out[n]) < CHART_FULL_POINTS for n in KRX_INDEX_CODES):
+        for name, series in fetch_krx_series(target_date).items():
+            out[name] = _clean_series(series + out[name], target_date)
+    rows = ((latest or {}).get("tables", {}).get("국내증시") or {}).get("rows") or []
+    for name in KRX_INDEX_CODES:
+        extra = [(r["date"], r["values"][name]) for r in rows
+                 if r.get("values", {}).get(name) is not None]
+        if extra:
+            out[name] = _clean_series(out[name] + extra, target_date)
+    return out
+
+
+def inject_kr_series(store_points, kr_series):
+    """통합 KR 시계열을 store_points 사본의 국내증시에 덮어쓴다(표 계산용)."""
+    points = {t: dict(cols) for t, cols in (store_points or {}).items()}
+    kr = dict(points.get("국내증시") or {})
+    for name, series in kr_series.items():
+        if series:
+            kr[name] = dict(series)
+    points["국내증시"] = kr
+    return points
+
+
+def fetch_charts(target_date="", store_path="data/store.json", kr_series=None):
+    """차트 시계열. KOSPI/KOSDAQ는 표와 같은 통합 KR 시계열을 그대로 쓰고,
+    US10Y는 store(+부족하면 Stooq)."""
     charts = load_store_series(store_path, target_date)
-    if any(len(charts[n]) < CHART_FULL_POINTS for n in KRX_INDEX_CODES):
+    if kr_series is not None:
+        for name in KRX_INDEX_CODES:
+            charts[name] = list(kr_series.get(name) or [])
+    elif any(len(charts[n]) < CHART_FULL_POINTS for n in KRX_INDEX_CODES):
         for name, series in fetch_krx_series(target_date).items():
             charts[name] = _clean_series(series + charts[name], target_date)
     for name, (_t, _c, symbol) in CHART_STORE_KEYS.items():
+        if kr_series is not None and name in KRX_INDEX_CODES:
+            # 표와 같은 통합 시계열을 그대로 쓴다. Stooq로 차트만 보완하면
+            # 표·차트 기준이 다시 갈라지므로 KR 지수는 보완하지 않는다.
+            if len(charts[name]) < CHART_MIN_POINTS:
+                print(f"[warn] {name} 차트 데이터 부족 ({len(charts[name])}건) — 생략",
+                      file=sys.stderr)
+                charts[name] = []
+            continue
         if len(charts[name]) >= CHART_FULL_POINTS:
             continue
         extra = fetch_stooq_series(symbol, target_date)
@@ -397,6 +456,32 @@ def fetch_charts(target_date="", store_path="data/store.json"):
             charts[name] = []
     return charts
 
+
+def unify_chart_history(store_points, charts, target_date=""):
+    """차트 시계열을 표 히스토리에도 그대로 넣어 기준을 하나로 맞춘다.
+
+    KOSPI/KOSDAQ는 KRX 1년(+store 병합) 시계열, US 10Y는 차트와 같은
+    store 시계열로 표의 종가·1D/1W/1M을 계산한다. 예전엔 그래프는 KRX
+    1년인데 표는 store 4개월 적립분이라 기준이 서로 달랐다.
+
+    시계열 마지막 날짜가 기준일에 닿을 때만 authoritative로 표시해
+    latest 덮어쓰기를 막는다(표 종가 = 차트 마지막 점). KRX 수집이
+    실패해 시계열이 기준일보다 오래됐으면 latest 종가를 살려둔다.
+    반환: authoritative {(표, 컬럼)} 집합. store_points는 제자리 수정.
+    """
+    authoritative = set()
+    for name, (table, col, _symbol) in CHART_STORE_KEYS.items():
+        series = charts.get(name) or []
+        if not series:
+            continue
+        store_points.setdefault(table, {})[col] = dict(series)
+        if not target_date or series[-1][0] >= target_date:
+            authoritative.add((table, col))
+        else:
+            print(f"[warn] {name} 차트 시계열이 기준일보다 오래됨 "
+                  f"({series[-1][0]} < {target_date}) — 표 종가는 latest 사용",
+                  file=sys.stderr)
+    return authoritative
 
 
 def _padded_range(series):
@@ -555,9 +640,11 @@ def fi_chart_block(charts):
 
 
 
-def fake_charts():
-    """드라이런용 합성 1년 시계열 (네트워크 없이 차트 렌더 검증)."""
-    base = datetime.now(KST).date()
+def fake_charts(target_date=""):
+    """드라이런용 합성 1년 시계열 (네트워크 없이 차트 렌더 검증).
+    기준일이 있으면 그 날짜에 끝나는 시계열을 만든다(표와 같은 앵커)."""
+    base = (datetime.strptime(target_date, "%Y-%m-%d").date()
+            if target_date else datetime.now(KST).date())
     def series(start, drift, amp, phase):
         return [((base - timedelta(days=364 - i)).isoformat(),
                  start + drift * i + amp * math.sin(i / 17 + phase))
@@ -565,6 +652,28 @@ def fake_charts():
     return {"KOSPI": series(2600, 1.8, 90, 0),
             "KOSDAQ": series(720, 0.15, 35, 2),
             "US10Y": series(4.2, 0.0015, 0.25, 4)}
+
+
+def fake_kr_series(latest, target_date, store_points=None):
+    """드라이런용 통합 KR 시계열: 합성 1년치를 latest 종가에 맞춰 스케일링해
+    표와 차트가 같은 시계열·같은 종가를 쓰는지 검증할 수 있게 한다."""
+    charts = fake_charts(target_date)
+    rows = ((latest or {}).get("tables", {}).get("국내증시") or {}).get("rows") or []
+    out = {}
+    for name in KRX_INDEX_CODES:
+        series = charts[name]
+        close = next((r["values"][name] for r in rows
+                      if r.get("values", {}).get(name) is not None), None)
+        if close and series and series[-1][1]:
+            k = close / series[-1][1]
+            series = [(d, v * k) for d, v in series]
+        # 실제 경로와 같은 병합 우선순위: 합성(KRX 역할) < store < latest
+        stored = ((store_points or {}).get("국내증시") or {}).get(name) or {}
+        series = _clean_series(series + list(stored.items()), target_date)
+        extra = [(r["date"], r["values"][name]) for r in rows
+                 if r.get("values", {}).get(name) is not None]
+        out[name] = _clean_series(series + extra, target_date)
+    return out
 
 
 
@@ -1045,7 +1154,14 @@ def main():
     store_points = load_store_points(args.store)
     if args.fake and not store_points:
         store_points = fake_store_points(latest, target_date)
-    tables = market_tables(latest, store_points, target_date)
+    # KOSPI/KOSDAQ: 표와 차트가 같은 KRX 1년 통합 시계열을 쓴다
+    kr_series = (fake_kr_series(latest, target_date, store_points) if args.fake
+                 else unified_kr_series(target_date, store_points, latest))
+    print("KR 통합 시계열: " + ", ".join(
+        f"{k} {len(v)}건" + (f" (~{v[-1][0]})" if v else "")
+        for k, v in kr_series.items()))
+    tables = market_tables(latest, inject_kr_series(store_points, kr_series),
+                           target_date)
     missing = [f"{t['title']}:{r['name']}" for t in tables.values()
                for r in t["rows"] if r["m1"] is None]
     if missing:
@@ -1054,7 +1170,8 @@ def main():
 
     if args.fake:
         headlines, raw = FAKE_HEADLINES, FAKE_GEMINI
-        charts = fake_charts()
+        charts = fake_charts(target_date)
+        charts.update({k: list(v) for k, v in kr_series.items()})
         econ = FAKE_ECON
     else:
         headlines = collect_headlines()
@@ -1062,7 +1179,7 @@ def main():
         if not headlines:
             raise SystemExit("헤드라인 수집 0건 — 소스 도달 불가, 발행 중단")
         raw = call_gemini(build_prompt(headlines, tables, report_date, target_date))
-        charts = fetch_charts(target_date, args.store)
+        charts = fetch_charts(target_date, args.store, kr_series=kr_series)
         econ = fetch_econ()
         print("경제지표: " + ", ".join(f"{r['label']} {r['actual']}" for r in econ))
         print("차트 데이터: " + ", ".join(f"{k} {len(v)}건" for k, v in charts.items()))
