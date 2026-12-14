@@ -7,7 +7,7 @@ GitHub Actions 안에서 돌며 docs/preview-gemini.html 만 만든다.
 - 시장 데이터: data/latest.json (기존 수집 파이프라인 산출물)
 - 헤드라인: 연합인포맥스 RSS + 더벨 공개 목록 페이지(가능할 때) + 금융 RSS 폴백
 - 큐레이션: Gemini Flash 무료 티어 (secret GEMINI_API_KEY). 모델은
-  GEMINI_MODEL 환경변수로 바꿀 수 있고 기본값 gemini-2.5-flash.
+  GEMINI_MODEL 환경변수로 바꿀 수 있고 기본값 gemini-3.8-flash.
 - Gemini에게는 기사 "번호"만 고르게 한다. 제목·링크는 원본에서 가져오므로
   링크 환각이 구조적으로 불가능하다.
 
@@ -29,7 +29,7 @@ from pathlib import Path
 
 KST = timezone(timedelta(hours=9))
 UA = {"User-Agent": "Mozilla/5.0 (compatible; CMRC-IB-Daily-News-Run preview)"}
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
 
 # 공개 RSS. 더벨은 공개 RSS를 찾지 못해 목록 페이지 파싱을 시도하고,
 # 실패하면 아래 피드만으로 간다(실패해도 죽지 않는다).
