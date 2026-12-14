@@ -359,29 +359,38 @@ KRX_INDEX_CODES = {"KOSPI": "1001", "KOSDAQ": "2001"}
 def fetch_krx_series(target_date=""):
     """KRX(pykrx) 지수 1년 종가. KRX_ID/KRX_PW 환경변수로 로그인(pykrx 자동).
     pykrx 미설치·로그인 실패 시 {} (store 폴백)."""
+    # pykrx는 import 시점에 KRX 로그인을 시도하다 JSONDecodeError 등으로
+    # 죽을 수 있다(ImportError가 아님). 어떤 실패든 store 폴백으로 넘겨
+    # 발행 자체는 계속되게 한다.
     try:
         from pykrx import stock
-    except ImportError:
-        print("[warn] pykrx 미설치 — KRX 차트 생략, store 사용", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] pykrx import/로그인 실패 ({type(e).__name__}: {e})"
+              " — KRX 차트 생략, store 사용", file=sys.stderr)
         return {}
-    end = target_date or datetime.now().strftime("%Y-%m-%d")
-    start = (datetime.strptime(end, "%Y-%m-%d")
-             - timedelta(days=370)).strftime("%Y%m%d")
-    out = {}
-    for name, code in KRX_INDEX_CODES.items():
-        try:
-            df = stock.get_index_ohlcv(start, end.replace("-", ""), code)
-            pairs = [(idx.strftime("%Y-%m-%d"), row["종가"])
-                     for idx, row in df.iterrows()]
-            series = _clean_series(pairs, target_date)
-            if len(series) >= CHART_MIN_POINTS:
-                out[name] = series
-            else:
-                print(f"[warn] KRX {name} 데이터 부족 ({len(series)}건)",
-                      file=sys.stderr)
-        except Exception as e:  # noqa: BLE001
-            print(f"[warn] KRX {name} 수집 실패: {e}", file=sys.stderr)
-    return out
+    try:
+        end = target_date or datetime.now().strftime("%Y-%m-%d")
+        start = (datetime.strptime(end, "%Y-%m-%d")
+                 - timedelta(days=370)).strftime("%Y%m%d")
+        out = {}
+        for name, code in KRX_INDEX_CODES.items():
+            try:
+                df = stock.get_index_ohlcv(start, end.replace("-", ""), code)
+                pairs = [(idx.strftime("%Y-%m-%d"), row["종가"])
+                         for idx, row in df.iterrows()]
+                series = _clean_series(pairs, target_date)
+                if len(series) >= CHART_MIN_POINTS:
+                    out[name] = series
+                else:
+                    print(f"[warn] KRX {name} 데이터 부족 ({len(series)}건)",
+                          file=sys.stderr)
+            except Exception as e:  # noqa: BLE001
+                print(f"[warn] KRX {name} 수집 실패: {e}", file=sys.stderr)
+        return out
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] KRX 수집 실패 ({type(e).__name__}: {e})"
+              " — store 사용", file=sys.stderr)
+        return {}
 
 
 def unified_kr_series(target_date="", store_points=None, latest=None):
