@@ -228,53 +228,87 @@ def validate_curation(raw_text, headlines):
 
 
 # ── 차트 (최근 1년) ──────────────────────────────────────────────
-# latest.json은 최근 행만 있어 1년 추이는 Yahoo chart API에서 직접 받는다.
-# 실패하면 차트만 빼고 나머지는 그대로 발행한다(경고 로그).
-CHART_SYMBOLS = {"KOSPI": "^KS11", "KOSDAQ": "^KQ11", "US10Y": "^TNX"}
+# Yahoo chart API는 GitHub Actions(데이터센터 IP)에서 차단돼 차트가 비었다.
+# 그래서 1차 소스는 레포에 적립된 data/store.json(points[표][컬럼][날짜]=값)이고,
+# store가 1년치에 못 미치면 Stooq CSV로 과거 구간을 보완한다(겹치는 날짜는 store 우선).
+# 둘 다 실패하면 차트만 빼고 나머지는 그대로 발행한다(경고 로그).
+CHART_STORE_KEYS = {  # 차트명 -> (store 표, store 컬럼, Stooq 심볼)
+    "KOSPI": ("국내증시", "KOSPI", "^kospi"),
+    "KOSDAQ": ("국내증시", "KOSDAQ", "^kosdaq"),
+    "US10Y": ("미국채", "US 10Y", "10usy.b"),
+}
+CHART_MIN_POINTS = 20      # 이보다 적으면 차트 생략
+CHART_FULL_POINTS = 200    # 대략 1년 영업일. 미만이면 Stooq 보완 시도
 
 
-def fetch_yahoo_series(symbol, scale=1.0):
-    """Yahoo 1년 일봉 종가 [(date, value)] 오름차순. 실패 시 []."""
-    q = urllib.parse.quote(symbol, safe="")
-    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
-        url = (f"https://{host}/v8/finance/chart/{q}"
-               "?range=1y&interval=1d&includePrePost=false")
+def _clean_series(pairs, target_date=""):
+    """[(date, value)] 정렬·중복 제거·기준일 이후 절단·최근 1년만."""
+    by_date = {}
+    for day, val in pairs:
         try:
-            req = urllib.request.Request(url, headers={
-                "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                              "AppleWebKit/537.36 (KHTML, like Gecko) "
-                              "Chrome/124.0 Safari/537.36",
-                "Accept": "application/json"})
-            with urllib.request.urlopen(req, timeout=20) as r:
-                data = json.loads(r.read())
-            result = data["chart"]["result"][0]
-            stamps = result["timestamp"]
-            closes = result["indicators"]["quote"][0]["close"]
-            out = []
-            for ts, close in zip(stamps, closes):
-                if close is None:
-                    continue
-                day = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
-                out.append((day, float(close) * scale))
-            if len(out) >= 20:
-                return out
-            print(f"[warn] {symbol} 데이터 부족 ({len(out)}건)", file=sys.stderr)
-        except Exception as e:  # noqa: BLE001 - 차트는 부가 요소, 실패해도 발행 계속
-            print(f"[warn] {symbol} 차트 수집 실패 ({host}): {e}", file=sys.stderr)
-    return []
+            v = float(val)
+        except (TypeError, ValueError):
+            continue
+        if day and (not target_date or day <= target_date):
+            by_date[day] = v
+    out = sorted(by_date.items())
+    if out:
+        cutoff = (datetime.strptime(out[-1][0], "%Y-%m-%d")
+                  - timedelta(days=365)).strftime("%Y-%m-%d")
+        out = [(d, v) for d, v in out if d >= cutoff]
+    return out
 
 
-def fetch_charts(target_date=""):
-    """{'KOSPI': [...], 'KOSDAQ': [...], 'US10Y': [...]}. ^TNX 종가는 이미 % 단위.
-    보고서 기준일(target_date) 이후(당일 장중) 포인트는 잘라 종가 기준과 맞춘다."""
-    charts = {
-        "KOSPI": fetch_yahoo_series(CHART_SYMBOLS["KOSPI"]),
-        "KOSDAQ": fetch_yahoo_series(CHART_SYMBOLS["KOSDAQ"]),
-        "US10Y": fetch_yahoo_series(CHART_SYMBOLS["US10Y"]),
-    }
-    if target_date:
-        charts = {k: [(d, v) for d, v in series if d <= target_date]
-                  for k, series in charts.items()}
+def load_store_series(store_path, target_date=""):
+    """data/store.json -> {'KOSPI': [...], 'KOSDAQ': [...], 'US10Y': [...]}."""
+    try:
+        store = json.loads(Path(store_path).read_text(encoding="utf-8"))
+        points = store.get("points", {})
+    except Exception as e:  # noqa: BLE001 - 차트는 부가 요소
+        print(f"[warn] store.json 읽기 실패 ({store_path}): {e}", file=sys.stderr)
+        return {name: [] for name in CHART_STORE_KEYS}
+    out = {}
+    for name, (table, col, _sym) in CHART_STORE_KEYS.items():
+        series = (points.get(table) or {}).get(col) or {}
+        out[name] = _clean_series(series.items(), target_date)
+    return out
+
+
+def fetch_stooq_series(symbol, target_date=""):
+    """Stooq 일봉 CSV 종가 [(date, value)]. 실패 시 []."""
+    q = urllib.parse.quote(symbol, safe="")
+    url = f"https://stooq.com/q/d/l/?s={q}&i=d"
+    try:
+        raw = fetch(url, timeout=15).decode("utf-8", "ignore")
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] Stooq {symbol} 수집 실패: {e}", file=sys.stderr)
+        return []
+    pairs = []
+    for line in raw.splitlines()[1:]:  # Date,Open,High,Low,Close,Volume
+        parts = line.split(",")
+        if len(parts) >= 5 and parts[0][:4].isdigit():
+            pairs.append((parts[0].strip(), parts[4].strip()))
+    out = _clean_series(pairs, target_date)
+    if len(out) < CHART_MIN_POINTS:
+        print(f"[warn] Stooq {symbol} 데이터 부족 ({len(out)}건)", file=sys.stderr)
+        return []
+    return out
+
+
+def fetch_charts(target_date="", store_path="data/store.json"):
+    """store 우선, 1년치 부족분만 Stooq로 보완. 기준일 이후 포인트는 절단."""
+    charts = load_store_series(store_path, target_date)
+    for name, (_t, _c, symbol) in CHART_STORE_KEYS.items():
+        if len(charts[name]) >= CHART_FULL_POINTS:
+            continue
+        extra = fetch_stooq_series(symbol, target_date)
+        if extra:
+            # 과거 구간은 Stooq, 겹치는 날짜는 store(자체 수집) 값 우선
+            charts[name] = _clean_series(extra + charts[name], target_date)
+        if len(charts[name]) < CHART_MIN_POINTS:
+            print(f"[warn] {name} 차트 데이터 부족 ({len(charts[name])}건) — 생략",
+                  file=sys.stderr)
+            charts[name] = []
     return charts
 
 
@@ -369,18 +403,29 @@ def svg_single_chart(series, name, unit="%"):
           f'fill="#5d6f88">{esc(series[-1][0])}</text></svg>')
 
 
+def _span_label(series):
+    """실제 데이터 구간 라벨. store 적립이 짧으면 '최근 1년'이라고 속이지 않는다."""
+    if len(series) < 2:
+        return "최근 추이"
+    days = (datetime.strptime(series[-1][0], "%Y-%m-%d")
+            - datetime.strptime(series[0][0], "%Y-%m-%d")).days
+    if days >= 330:
+        return "최근 1년"
+    return f"최근 {max(1, round(days / 30))}개월"
+
+
 def chart_sections(charts):
     """차트 섹션 HTML. 데이터 없으면 해당 섹션 생략."""
     out = []
     dual = svg_dual_chart(charts.get("KOSPI") or [], charts.get("KOSDAQ") or [],
                           "KOSPI", "KOSDAQ")
     if dual:
-        out.append('<section><div class="sec-bar"><h2>국내 증시 추이 (최근 1년)</h2>'
+        out.append(f'<section><div class="sec-bar"><h2>국내 증시 추이 ({_span_label(charts.get("KOSPI") or [])})</h2>'
                    '<span class="right">KOSPI · KOSDAQ</span></div>'
                    f'<div class="sec-body chart-body">{dual}</div></section>')
     single = svg_single_chart(charts.get("US10Y") or [], "US 10Y")
     if single:
-        out.append('<section><div class="sec-bar"><h2>US 10Y 금리 (최근 1년)</h2>'
+        out.append(f'<section><div class="sec-bar"><h2>US 10Y 금리 ({_span_label(charts.get("US10Y") or [])})</h2>'
                    '<span class="right">미 국채 10년</span></div>'
                    f'<div class="sec-body chart-body">{single}</div></section>')
     return "".join(out)
@@ -545,6 +590,7 @@ FAKE_GEMINI = json.dumps({
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--latest", default="data/latest.json")
+    ap.add_argument("--store", default="data/store.json")
     ap.add_argument("--out", default="docs/preview-gemini.html")
     ap.add_argument("--fake", action="store_true",
                     help="가짜 헤드라인+가짜 Gemini 응답으로 드라이런")
@@ -564,7 +610,7 @@ def main():
         if not headlines:
             raise SystemExit("헤드라인 수집 0건 — 소스 도달 불가, 발행 중단")
         raw = call_gemini(build_prompt(headlines, tables, report_date, target_date))
-        charts = fetch_charts(target_date)
+        charts = fetch_charts(target_date, args.store)
         print("차트 데이터: " + ", ".join(f"{k} {len(v)}건" for k, v in charts.items()))
 
     curation = validate_curation(raw, headlines)
