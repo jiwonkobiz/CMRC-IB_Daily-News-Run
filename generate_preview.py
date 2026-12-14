@@ -313,9 +313,43 @@ def fetch_stooq_series(symbol, target_date=""):
     return out
 
 
+KRX_INDEX_CODES = {"KOSPI": "1001", "KOSDAQ": "2001"}
+
+
+def fetch_krx_series(target_date=""):
+    """KRX(pykrx) 지수 1년 종가. KRX_ID/KRX_PW 환경변수로 로그인(pykrx 자동).
+    pykrx 미설치·로그인 실패 시 {} (store 폴백)."""
+    try:
+        from pykrx import stock
+    except ImportError:
+        print("[warn] pykrx 미설치 — KRX 차트 생략, store 사용", file=sys.stderr)
+        return {}
+    end = target_date or datetime.now().strftime("%Y-%m-%d")
+    start = (datetime.strptime(end, "%Y-%m-%d")
+             - timedelta(days=370)).strftime("%Y%m%d")
+    out = {}
+    for name, code in KRX_INDEX_CODES.items():
+        try:
+            df = stock.get_index_ohlcv(start, end.replace("-", ""), code)
+            pairs = [(idx.strftime("%Y-%m-%d"), row["종가"])
+                     for idx, row in df.iterrows()]
+            series = _clean_series(pairs, target_date)
+            if len(series) >= CHART_MIN_POINTS:
+                out[name] = series
+            else:
+                print(f"[warn] KRX {name} 데이터 부족 ({len(series)}건)",
+                      file=sys.stderr)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] KRX {name} 수집 실패: {e}", file=sys.stderr)
+    return out
+
+
 def fetch_charts(target_date="", store_path="data/store.json"):
-    """store 우선, 1년치 부족분만 Stooq로 보완. 기준일 이후 포인트는 절단."""
+    """KRX 1년 히스토리 + store 병합(store 우선), 그래도 부족하면 Stooq."""
     charts = load_store_series(store_path, target_date)
+    if any(len(charts[n]) < CHART_FULL_POINTS for n in KRX_INDEX_CODES):
+        for name, series in fetch_krx_series(target_date).items():
+            charts[name] = _clean_series(series + charts[name], target_date)
     for name, (_t, _c, symbol) in CHART_STORE_KEYS.items():
         if len(charts[name]) >= CHART_FULL_POINTS:
             continue
