@@ -18,11 +18,13 @@ GitHub Actions 안에서 돌며 docs/preview-gemini.html 만 만든다.
 """
 import argparse
 import html
+import math
 import json
 import os
 import time
 import re
 import sys
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
@@ -225,6 +227,178 @@ def validate_curation(raw_text, headlines):
     return {"summary": summary, "news": pick(data.get("news"), 5), "deals": deals}
 
 
+# ── 차트 (최근 1년) ──────────────────────────────────────────────
+# latest.json은 최근 행만 있어 1년 추이는 Yahoo chart API에서 직접 받는다.
+# 실패하면 차트만 빼고 나머지는 그대로 발행한다(경고 로그).
+CHART_SYMBOLS = {"KOSPI": "^KS11", "KOSDAQ": "^KQ11", "US10Y": "^TNX"}
+
+
+def fetch_yahoo_series(symbol, scale=1.0):
+    """Yahoo 1년 일봉 종가 [(date, value)] 오름차순. 실패 시 []."""
+    q = urllib.parse.quote(symbol, safe="")
+    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+        url = (f"https://{host}/v8/finance/chart/{q}"
+               "?range=1y&interval=1d&includePrePost=false")
+        try:
+            req = urllib.request.Request(url, headers={
+                "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                              "AppleWebKit/537.36 (KHTML, like Gecko) "
+                              "Chrome/124.0 Safari/537.36",
+                "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.loads(r.read())
+            result = data["chart"]["result"][0]
+            stamps = result["timestamp"]
+            closes = result["indicators"]["quote"][0]["close"]
+            out = []
+            for ts, close in zip(stamps, closes):
+                if close is None:
+                    continue
+                day = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+                out.append((day, float(close) * scale))
+            if len(out) >= 20:
+                return out
+            print(f"[warn] {symbol} 데이터 부족 ({len(out)}건)", file=sys.stderr)
+        except Exception as e:  # noqa: BLE001 - 차트는 부가 요소, 실패해도 발행 계속
+            print(f"[warn] {symbol} 차트 수집 실패 ({host}): {e}", file=sys.stderr)
+    return []
+
+
+def fetch_charts(target_date=""):
+    """{'KOSPI': [...], 'KOSDAQ': [...], 'US10Y': [...]}. ^TNX 종가는 이미 % 단위.
+    보고서 기준일(target_date) 이후(당일 장중) 포인트는 잘라 종가 기준과 맞춘다."""
+    charts = {
+        "KOSPI": fetch_yahoo_series(CHART_SYMBOLS["KOSPI"]),
+        "KOSDAQ": fetch_yahoo_series(CHART_SYMBOLS["KOSDAQ"]),
+        "US10Y": fetch_yahoo_series(CHART_SYMBOLS["US10Y"]),
+    }
+    if target_date:
+        charts = {k: [(d, v) for d, v in series if d <= target_date]
+                  for k, series in charts.items()}
+    return charts
+
+
+def _svg_line(series, x0, x1, y0, y1, vmin, vmax):
+    """시계열 -> SVG polyline points 문자열. x는 인덱스 기준 균등 배치."""
+    n = len(series)
+    pts = []
+    for i, (_, v) in enumerate(series):
+        x = x0 + (x1 - x0) * (i / (n - 1) if n > 1 else 0)
+        y = y1 - (y1 - y0) * ((v - vmin) / (vmax - vmin) if vmax > vmin else 0.5)
+        pts.append(f"{x:.1f},{y:.1f}")
+    return " ".join(pts)
+
+
+def _padded_range(series):
+    vals = [v for _, v in series]
+    lo, hi = min(vals), max(vals)
+    pad = (hi - lo) * 0.06 or abs(hi) * 0.01 or 1.0
+    return lo - pad, hi + pad
+
+
+def svg_dual_chart(left, right, left_name, right_name):
+    """KOSPI(좌축, 네이비)/KOSDAQ(우축, 브라스) 이중축 라인 차트."""
+    if len(left) < 20 or len(right) < 20:
+        return ""
+    W, H, L, R, T, B = 560, 230, 52, 52, 26, 30
+    x0, x1, y0, y1 = L, W - R, T, H - B
+    lmin, lmax = _padded_range(left)
+    rmin, rmax = _padded_range(right)
+    grid, labels = [], []
+    for i in range(5):
+        frac = i / 4
+        y = y1 - (y1 - y0) * frac
+        grid.append(f'<line x1="{x0}" y1="{y:.1f}" x2="{x1}" y2="{y:.1f}" '
+                    f'stroke="#d9e2ef" stroke-width="1"/>')
+        labels.append(
+            f'<text x="{x0 - 6}" y="{y + 4:.1f}" text-anchor="end" '
+            f'font-size="11" fill="#5d6f88">{lmin + (lmax - lmin) * frac:,.0f}</text>'
+            f'<text x="{x1 + 6}" y="{y + 4:.1f}" '
+            f'font-size="11" fill="#5d6f88">{rmin + (rmax - rmin) * frac:,.0f}</text>')
+    mid = left[len(left) // 2][0]
+    return (
+        f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" '
+        f'aria-label="{esc(left_name)} {esc(right_name)} 최근 1년 추이">'
+        f'<text x="{x0}" y="14" font-size="12" font-weight="700" fill="#0f3687">'
+        f'— {esc(left_name)} {left[-1][1]:,.2f}</text>'
+        f'<text x="{x0 + 170}" y="14" font-size="12" font-weight="700" fill="#b08a3c">'
+        f'— {esc(right_name)} {right[-1][1]:,.2f}</text>'
+        + "".join(grid) + "".join(labels)
+        + f'<polyline fill="none" stroke="#b08a3c" stroke-width="1.6" '
+          f'points="{_svg_line(right, x0, x1, y0, y1, rmin, rmax)}"/>'
+        + f'<polyline fill="none" stroke="#0f3687" stroke-width="1.8" '
+          f'points="{_svg_line(left, x0, x1, y0, y1, lmin, lmax)}"/>'
+        + f'<text x="{x0}" y="{H - 8}" font-size="11" fill="#5d6f88">{esc(left[0][0])}</text>'
+        + f'<text x="{(x0 + x1) / 2:.0f}" y="{H - 8}" text-anchor="middle" '
+          f'font-size="11" fill="#5d6f88">{esc(mid)}</text>'
+        + f'<text x="{x1}" y="{H - 8}" text-anchor="end" font-size="11" '
+          f'fill="#5d6f88">{esc(left[-1][0])}</text></svg>')
+
+
+def svg_single_chart(series, name, unit="%"):
+    """US 10Y 단일 라인 + 옅은 면적 채우기."""
+    if len(series) < 20:
+        return ""
+    W, H, L, R, T, B = 560, 230, 52, 16, 26, 30
+    x0, x1, y0, y1 = L, W - R, T, H - B
+    vmin, vmax = _padded_range(series)
+    pts = _svg_line(series, x0, x1, y0, y1, vmin, vmax)
+    grid, labels = [], []
+    for i in range(5):
+        frac = i / 4
+        y = y1 - (y1 - y0) * frac
+        grid.append(f'<line x1="{x0}" y1="{y:.1f}" x2="{x1}" y2="{y:.1f}" '
+                    f'stroke="#d9e2ef" stroke-width="1"/>')
+        labels.append(
+            f'<text x="{x0 - 6}" y="{y + 4:.1f}" text-anchor="end" font-size="11" '
+            f'fill="#5d6f88">{vmin + (vmax - vmin) * frac:.2f}{unit}</text>')
+    mid = series[len(series) // 2][0]
+    return (
+        f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" '
+        f'aria-label="{esc(name)} 최근 1년 추이">'
+        f'<text x="{x0}" y="14" font-size="12" font-weight="700" fill="#0f3687">'
+        f'— {esc(name)} {series[-1][1]:.3f}{unit}</text>'
+        + "".join(grid) + "".join(labels)
+        + f'<polygon fill="#e1ebf9" stroke="none" '
+          f'points="{x0},{y1} {pts} {x1},{y1}"/>'
+        + f'<polyline fill="none" stroke="#0f3687" stroke-width="1.8" points="{pts}"/>'
+        + f'<text x="{x0}" y="{H - 8}" font-size="11" fill="#5d6f88">{esc(series[0][0])}</text>'
+        + f'<text x="{(x0 + x1) / 2:.0f}" y="{H - 8}" text-anchor="middle" '
+          f'font-size="11" fill="#5d6f88">{esc(mid)}</text>'
+        + f'<text x="{x1}" y="{H - 8}" text-anchor="end" font-size="11" '
+          f'fill="#5d6f88">{esc(series[-1][0])}</text></svg>')
+
+
+def chart_sections(charts):
+    """차트 섹션 HTML. 데이터 없으면 해당 섹션 생략."""
+    out = []
+    dual = svg_dual_chart(charts.get("KOSPI") or [], charts.get("KOSDAQ") or [],
+                          "KOSPI", "KOSDAQ")
+    if dual:
+        out.append('<section><div class="sec-bar"><h2>국내 증시 추이 (최근 1년)</h2>'
+                   '<span class="right">KOSPI · KOSDAQ</span></div>'
+                   f'<div class="sec-body chart-body">{dual}</div></section>')
+    single = svg_single_chart(charts.get("US10Y") or [], "US 10Y")
+    if single:
+        out.append('<section><div class="sec-bar"><h2>US 10Y 금리 (최근 1년)</h2>'
+                   '<span class="right">미 국채 10년</span></div>'
+                   f'<div class="sec-body chart-body">{single}</div></section>')
+    return "".join(out)
+
+
+def fake_charts():
+    """드라이런용 합성 1년 시계열 (네트워크 없이 차트 렌더 검증)."""
+    base = datetime.now(KST).date()
+    def series(start, drift, amp, phase):
+        return [((base - timedelta(days=364 - i)).isoformat(),
+                 start + drift * i + amp * math.sin(i / 17 + phase))
+                for i in range(365) if (base - timedelta(days=364 - i)).weekday() < 5]
+    return {"KOSPI": series(2600, 1.8, 90, 0),
+            "KOSDAQ": series(720, 0.15, 35, 2),
+            "US10Y": series(4.2, 0.0015, 0.25, 4)}
+
+
+
 CSS = """
 :root{color-scheme:light;--bg:#edf1f7;--surface:#fff;--text:#16263e;--dim:#5d6f88;
 --border:#d9e2ef;--navy:#0f3687;--sky:#e1ebf9;--brass:#b08a3c;--up:#c62f3b;--down:#2456c8;
@@ -262,6 +436,7 @@ border-bottom:1px solid rgba(93,111,136,.5);white-space:nowrap}th:first-child{te
 td{padding:6px 8px 6px 0;border-bottom:1px solid rgba(217,226,239,.7);text-align:right;white-space:nowrap}
 td:first-child{text-align:left;font-weight:500}tr:last-child td{border-bottom:0}
 td.close{font-weight:700}.up{color:var(--up)}.down{color:var(--down)}.flat{color:var(--dim)}
+.chart-body svg{display:block;max-width:100%;height:auto}
 .deals{margin-top:20px}.deal-group{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid var(--border)}
 .deal-group:last-child{border-bottom:0}
 .deal-cat{flex-shrink:0;width:86px;border-right:1px solid var(--border);padding-right:12px;
@@ -285,7 +460,7 @@ def fmt_change(v, unit):
     return f'<span class="{cls}">{v:+.{dec}f}{unit}</span>'
 
 
-def render(report_date, target_date, curation, tables):
+def render(report_date, target_date, curation, tables, charts=None):
     weekday = "월화수목금토일"[datetime.strptime(report_date, "%Y-%m-%d").weekday()]
     y, m, d = report_date.split("-")
     summary = "".join(f'<li><span class="dot"></span><span>{esc(s)}</span></li>'
@@ -334,6 +509,7 @@ def render(report_date, target_date, curation, tables):
 <div class="sec-body"><ul class="summary-list">{summary}</ul></div></section>
 <section><div class="sec-bar"><h2>주요 News</h2></div>
 <div class="sec-body"><ul class="news-list">{news}</ul></div></section>
+{chart_sections(charts or {})}
 {''.join(table_html)}
 </div>
 <section class="deals"><div class="sec-bar"><h2>IB Deal Update</h2></div>
@@ -381,19 +557,22 @@ def main():
 
     if args.fake:
         headlines, raw = FAKE_HEADLINES, FAKE_GEMINI
+        charts = fake_charts()
     else:
         headlines = collect_headlines()
         print(f"헤드라인 {len(headlines)}건 수집")
         if not headlines:
             raise SystemExit("헤드라인 수집 0건 — 소스 도달 불가, 발행 중단")
         raw = call_gemini(build_prompt(headlines, tables, report_date, target_date))
+        charts = fetch_charts(target_date)
+        print("차트 데이터: " + ", ".join(f"{k} {len(v)}건" for k, v in charts.items()))
 
     curation = validate_curation(raw, headlines)
     print(f"선별: 뉴스 {len(curation['news'])}건, "
           + ", ".join(f"{g['category']} {len(g['items'])}" for g in curation["deals"]))
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render(report_date, target_date, curation, tables), encoding="utf-8")
+    out.write_text(render(report_date, target_date, curation, tables, charts), encoding="utf-8")
     print(f"작성 완료: {out}")
 
 
