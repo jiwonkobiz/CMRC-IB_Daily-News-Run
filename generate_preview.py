@@ -6,8 +6,6 @@ GitHub Actions 안에서 돌며 docs/preview-gemini.html 만 만든다.
 
 - 시장 데이터: data/latest.json (종가) + data/store.json (1D/1W/1M 히스토리.
   latest는 최근 10행뿐이라 1M은 store 적립분으로 계산한다).
-  단 차트가 있는 KOSPI/KOSDAQ(KRX 1년)와 US 10Y는 차트와 표가 같은
-  시계열 하나를 공유한다 — 그래프 기준과 1D/1W/1M 계산 기준이 어긋나지 않게.
   단 KOSPI/KOSDAQ는 표(1D/1W/1M)와 1년 차트가 같은 KRX(pykrx) 1년
   시계열(+store·latest 병합, 겹치면 latest>store>KRX)을 쓴다
 - 경제지표: Trading Economics 캘린더 (현행 스냅샷과 같은 5개 지표)
@@ -147,7 +145,7 @@ def load_store_points(store_path):
         return {}
 
 
-def market_tables(latest, store_points=None, target_date="", authoritative=None):
+def market_tables(latest, store_points=None, target_date=""):
     """latest.json + store.json -> {area: 표시용 표} (종가, 전일비, 1D, 1W, 1M).
 
     latest는 최근 10행뿐이라 1M(21영업일 전)은 store 적립 히스토리로 계산한다.
@@ -155,11 +153,8 @@ def market_tables(latest, store_points=None, target_date="", authoritative=None)
     종가 기준을 지키기 위해 버린다. 변동 오프셋은 현행 스냅샷과 같은
     1/5/21 영업일.
 
-    authoritative={(표, 컬럼)}인 컬럼은 차트와 공유하는 시계열이 기준이라
-    latest를 덮어쓰지 않는다. 표 종가가 차트 마지막 점과 정확히 같아진다.
     """
     store_points = store_points or {}
-    authoritative = authoritative or set()
     tables = {}
     src = latest.get("tables", {})
     cap = target_date or max(
@@ -178,11 +173,10 @@ def market_tables(latest, store_points=None, target_date="", authoritative=None)
                 for day, val in (store_cols.get(col) or {}).items():
                     if val is not None:
                         by_date[day] = val
-                if (key, col) not in authoritative:
-                    for r in rows:  # 겹치는 날짜는 latest(최신 수집) 우선
-                        v = r.get("values", {}).get(col)
-                        if v is not None:
-                            by_date[r["date"]] = v
+                for r in rows:  # 겹치는 날짜는 latest(최신 수집) 우선
+                    v = r.get("values", {}).get(col)
+                    if v is not None:
+                        by_date[r["date"]] = v
                 vals = sorted(((d, v) for d, v in by_date.items()
                                if not cap or d <= cap), reverse=True)
                 if not vals:
@@ -260,11 +254,12 @@ def call_gemini(prompt):
         "Content-Type": "application/json", "x-goog-api-key": key})
     for attempt in range(5):
         try:
-            with urllib.request.urlopen(req, timeout=90) as r:
+            with urllib.request.urlopen(req, timeout=180) as r:
                 data = json.loads(r.read())
             return data["candidates"][0]["content"]["parts"][0]["text"]
-        except urllib.error.HTTPError as e:
-            if e.code not in (429, 500, 502, 503) or attempt == 4:
+        except (urllib.error.HTTPError, TimeoutError, urllib.error.URLError) as e:
+            code = getattr(e, 'code', None)
+            if code not in (None, 429, 500, 502, 503) or attempt == 4:
                 raise
             time.sleep(10 * (attempt + 1))
 
@@ -299,7 +294,7 @@ def validate_curation(raw_text, headlines):
 # KRX 1년 시계열에 store 적립분을 병합하고, US 10Y는 store 적립분을 쓴다.
 # 그래도 1년치에 못 미치면 Stooq CSV로 과거 구간을 보완한다(store 우선).
 # 전부 실패하면 차트만 빼고 나머지는 그대로 발행한다(경고 로그).
-# 이 시계열은 표의 1D/1W/1M 계산에도 그대로 공유한다(unify_chart_history).
+# KOSPI/KOSDAQ 시계열은 표의 1D/1W/1M 계산과도 공유한다(unified_kr_series).
 CHART_STORE_KEYS = {  # 차트명 -> (store 표, store 컬럼, Stooq 심볼)
     "KOSPI": ("국내증시", "KOSPI", "^kospi"),
     "KOSDAQ": ("국내증시", "KOSDAQ", "^kosdaq"),
@@ -457,31 +452,6 @@ def fetch_charts(target_date="", store_path="data/store.json", kr_series=None):
     return charts
 
 
-def unify_chart_history(store_points, charts, target_date=""):
-    """차트 시계열을 표 히스토리에도 그대로 넣어 기준을 하나로 맞춘다.
-
-    KOSPI/KOSDAQ는 KRX 1년(+store 병합) 시계열, US 10Y는 차트와 같은
-    store 시계열로 표의 종가·1D/1W/1M을 계산한다. 예전엔 그래프는 KRX
-    1년인데 표는 store 4개월 적립분이라 기준이 서로 달랐다.
-
-    시계열 마지막 날짜가 기준일에 닿을 때만 authoritative로 표시해
-    latest 덮어쓰기를 막는다(표 종가 = 차트 마지막 점). KRX 수집이
-    실패해 시계열이 기준일보다 오래됐으면 latest 종가를 살려둔다.
-    반환: authoritative {(표, 컬럼)} 집합. store_points는 제자리 수정.
-    """
-    authoritative = set()
-    for name, (table, col, _symbol) in CHART_STORE_KEYS.items():
-        series = charts.get(name) or []
-        if not series:
-            continue
-        store_points.setdefault(table, {})[col] = dict(series)
-        if not target_date or series[-1][0] >= target_date:
-            authoritative.add((table, col))
-        else:
-            print(f"[warn] {name} 차트 시계열이 기준일보다 오래됨 "
-                  f"({series[-1][0]} < {target_date}) — 표 종가는 latest 사용",
-                  file=sys.stderr)
-    return authoritative
 
 
 def _padded_range(series):
