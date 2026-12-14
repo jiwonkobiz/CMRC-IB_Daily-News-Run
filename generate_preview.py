@@ -20,6 +20,7 @@ import argparse
 import html
 import json
 import os
+import time
 import re
 import sys
 import urllib.request
@@ -189,9 +190,15 @@ def call_gemini(prompt):
     }).encode()
     req = urllib.request.Request(url, data=body, method="POST", headers={
         "Content-Type": "application/json", "x-goog-api-key": key})
-    with urllib.request.urlopen(req, timeout=90) as r:
-        data = json.loads(r.read())
-    return data["candidates"][0]["content"]["parts"][0]["text"]
+    for attempt in range(5):
+        try:
+            with urllib.request.urlopen(req, timeout=90) as r:
+                data = json.loads(r.read())
+            return data["candidates"][0]["content"]["parts"][0]["text"]
+        except urllib.error.HTTPError as e:
+            if e.code not in (429, 500, 502, 503) or attempt == 4:
+                raise
+            time.sleep(10 * (attempt + 1))
 
 
 def validate_curation(raw_text, headlines):
