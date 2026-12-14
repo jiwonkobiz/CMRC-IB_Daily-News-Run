@@ -264,12 +264,37 @@ def call_gemini(prompt):
             time.sleep(10 * (attempt + 1))
 
 
+# Real Asset 가드: 프롬프트로 정의를 조여도 Gemini가 건설사 수주 뉴스를
+# 반복해서 넣었다(2026-12-14). 프롬프트에만 맡기지 않고 검증 단계에서
+# 원본 제목·설명 기준으로 결정적으로 거른다. Gemini 요약은 근거로 쓰지
+# 않는다(모델이 PF라고 써넣을 수 있으므로).
+REAL_ASSET_EXCLUDE = ("수주", "도급계약", "공사계약", "시공계약", "건설계약",
+                      "분양", "착공", "준공", "입찰", "낙찰")
+# 수주성 기사라도 이 신호가 있으면 PF/자금조달 거래가 핵심일 수 있어 살린다.
+REAL_ASSET_STRONG = ("pf", "프로젝트파이낸싱", "프로젝트 파이낸싱", "자금조달",
+                     "개발금융", "리파이낸싱", "투자금융")
+# Real Asset으로 인정하려면 최소 하나의 투자·금융 신호가 있어야 한다.
+REAL_ASSET_SIGNAL = REAL_ASSET_STRONG + (
+    "실물자산", "인프라펀드", "부동산펀드", "리츠", "펀드", "매입", "매각",
+    "인수", "편입", "투자", "대출", "지분", "자산운용", "금융")
+
+
+def _is_real_asset(headline):
+    text = (headline.get("title", "") + " " + headline.get("desc", "")).lower()
+    if not any(k in text for k in REAL_ASSET_SIGNAL):
+        return False
+    if any(k in text for k in REAL_ASSET_EXCLUDE) and \
+            not any(k in text for k in REAL_ASSET_STRONG):
+        return False
+    return True
+
+
 def validate_curation(raw_text, headlines):
     """Gemini JSON 검증. 범위 밖 idx·형식 오류는 버리고, 빈 카테고리는 빈 채로 둔다."""
     text = raw_text.strip()
     text = re.sub(r"^```(?:json)?|```$", "", text, flags=re.M).strip()
     data = json.loads(text)
-    def pick(items, limit):
+    def pick(items, limit, category=""):
         out, used = [], set()
         for it in items or []:
             idx = it.get("idx") if isinstance(it, dict) else None
@@ -277,13 +302,17 @@ def validate_curation(raw_text, headlines):
                 continue
             used.add(idx)
             h = headlines[idx]
+            if category == "Real Asset" and not _is_real_asset(h):
+                print(f"[warn] Real Asset 가드 제외: {h['title']}",
+                      file=sys.stderr)
+                continue
             out.append({"title": h["title"], "url": h["url"],
                         "summary": str(it.get("summary", "")).strip()})
             if len(out) >= limit:
                 break
         return out
     summary = [str(s).strip() for s in data.get("summary", []) if str(s).strip()][:3]
-    deals = [{"category": c, "items": pick((data.get("deals") or {}).get(c), 2)}
+    deals = [{"category": c, "items": pick((data.get("deals") or {}).get(c), 2, c)}
              for c in DEAL_CATEGORIES]
     return {"summary": summary, "news": pick(data.get("news"), 5), "deals": deals}
 
