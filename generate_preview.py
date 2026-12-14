@@ -41,11 +41,35 @@ GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
 
 # 공개 RSS. 더벨은 공개 RSS를 찾지 못해 목록 페이지 파싱을 시도하고,
 # 실패하면 아래 피드만으로 간다(실패해도 죽지 않는다).
+# (출처, URL, 최대 건수) — 앞쪽일수록 우선순위 높음 (캡 적용 시 먼저 유지)
 FEEDS = [
-    ("연합인포맥스", "https://news.einfomax.co.kr/rss/allArticle.xml"),
-    ("연합뉴스 경제", "https://www.yna.co.kr/rss/economy.xml"),
-    ("매일경제 증권", "https://www.mk.co.kr/rss/50200011/"),
+    ("연합인포맥스", "https://news.einfomax.co.kr/rss/allArticle.xml", 40),
+    ("한국경제 증권", "https://www.hankyung.com/feed/finance", 20),
+    ("매일경제 증권", "https://www.mk.co.kr/rss/50200011/", 20),
+    ("파이낸셜뉴스 증권",
+     "https://www.fnnews.com/rss/r20/fn_realnews_stock.xml", 20),
+    ("아시아경제 증권", "https://www.asiae.co.kr/rss/stock.htm", 20),
+    ("연합뉴스 경제", "https://www.yna.co.kr/rss/economy.xml", 20),
+    ("매일경제 경제", "https://www.mk.co.kr/rss/30100041/", 20),
+    ("한국경제 경제", "https://www.hankyung.com/feed/economy", 20),
+    ("파이낸셜뉴스 경제",
+     "https://www.fnnews.com/rss/r20/fn_realnews_economy.xml", 20),
+    ("머니투데이", "https://rss.mt.co.kr/mt_news.xml", 20),
 ]
+
+# 딜 카테고리가 비지 않도록 Google 뉴스 키워드 RSS로 표적 수집.
+# when:2d 로 최근 기사만. 카테고리당 2개 쿼리, 각 12건.
+DEAL_QUERIES = [
+    ("ECM", "유상증자 when:2d"), ("ECM", "전환사채 발행 when:2d"),
+    ("DCM", "회사채 발행 when:2d"), ("DCM", "채권 수요예측 when:2d"),
+    ("IPO", "IPO 공모 when:2d"), ("IPO", "상장예비심사 when:2d"),
+    ("M&A", "인수합병 when:2d"), ("M&A", "지분 매각 when:2d"),
+    ("Real Asset", "프로젝트파이낸싱 when:2d"),
+    ("Real Asset", "부동산 PF when:2d"),
+    ("Real Asset", "인프라펀드 투자 when:2d"),
+    ("Real Asset", "리츠 매입 when:2d"),
+]
+HEADLINE_CAP = 300
 THEBELL_LIST = "https://www.thebell.co.kr/front/NewsListShort.asp"
 
 DEAL_CATEGORIES = ["ECM", "DCM", "IPO", "M&A", "Real Asset"]
@@ -108,21 +132,43 @@ def fetch_thebell(limit=40):
     return items
 
 
+def _google_news_url(query):
+    return ("https://news.google.com/rss/search?q="
+            + urllib.parse.quote(query) + "&hl=ko&gl=KR&ceid=KR:ko")
+
+
 def collect_headlines():
+    # 우선순위: 더벨 > 딜 키워드 표적 수집 > 일반 금융 RSS
     items = fetch_thebell()
-    for source, url in FEEDS:
+    for cat, query in DEAL_QUERIES:
         try:
-            items += parse_rss(fetch(url), source)
+            got = parse_rss(fetch(_google_news_url(query)),
+                            f"Google뉴스/{cat}", limit=12)
+            # Google 제목의 " - 언론사" 접미사 제거
+            for it in got:
+                it["title"] = re.sub(r"\s+-\s+[^-]+$", "", it["title"])
+            items += got
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] Google뉴스 {query} 실패: {e}", file=sys.stderr)
+        time.sleep(0.5)  # Google 429 방지
+    for source, url, limit in FEEDS:
+        try:
+            items += parse_rss(fetch(url), source, limit=limit)
         except Exception as e:  # noqa: BLE001
             print(f"[warn] {source} RSS 실패: {e}", file=sys.stderr)
-    # URL 기준 중복 제거, 더벨 우선(앞에 있음)
-    seen, out = set(), []
+    # URL + 정규화 제목 기준 중복 제거 (앞쪽 우선순위 유지)
+    seen_url, seen_title, out = set(), set(), []
     for it in items:
-        if it["url"] in seen:
+        norm = re.sub(r"[^0-9a-z가-힣]", "", it["title"].lower())[:60]
+        if it["url"] in seen_url or (norm and norm in seen_title):
             continue
-        seen.add(it["url"])
+        seen_url.add(it["url"])
+        seen_title.add(norm)
         out.append(it)
-    return out[:140]
+    from collections import Counter
+    print("헤드라인 수집:", dict(Counter(i["source"] for i in out)),
+          f"총 {len(out)}건", file=sys.stderr)
+    return out[:HEADLINE_CAP]
 
 
 def _decimals(name, unit):
