@@ -5,6 +5,8 @@ GitHub Actions 안에서 돌며 docs/preview-gemini.html 만 만든다.
 현행 index.html(승인 카드 방식)은 건드리지 않는다. 품질 비교 후 전환 판단용.
 
 - 시장 데이터: data/latest.json (기존 수집 파이프라인 산출물)
+- 경제지표: Trading Economics 캘린더 (현행 스냅샷과 같은 5개 지표)
+- 레이아웃: 현행 index.html과 동일 구성 (2열, 차트 내장, 전일비/1D/1W/1M)
 - 헤드라인: 연합인포맥스 RSS + 더벨 공개 목록 페이지(가능할 때) + 금융 RSS 폴백
 - 큐레이션: Gemini Flash 무료 티어 (secret GEMINI_API_KEY). 모델은
   GEMINI_MODEL 환경변수로 바꿀 수 있고 기본값 gemini-3.8-flash.
@@ -45,13 +47,13 @@ THEBELL_LIST = "https://www.thebell.co.kr/front/NewsListShort.asp"
 
 DEAL_CATEGORIES = ["ECM", "DCM", "IPO", "M&A", "Real Asset"]
 TABLE_ORDER = [
-    ("미국증시", "US Stock Market", "%"),
-    ("국내증시", "국내 증시 추이", "%"),
-    ("해외주요국증시", "Global Stock Market", "%"),
-    ("국내채권", "Fixed Income (KR)", "bp"),
-    ("미국채", "Fixed Income (US)", "bp"),
-    ("환율", "Currency", "%"),
-    ("원자재", "Commodity", "%"),
+    # (area, latest.json 표 키 목록, 제목, 단위) — 현행 스냅샷과 동일 구성
+    ("us", ["미국증시"], "US Stock Market", "%"),
+    ("kr", ["국내증시"], "국내 증시 추이", "%"),
+    ("global", ["해외주요국증시"], "Global Stock Market", "%"),
+    ("fi", ["국내채권", "미국채"], "Fixed Income", "bp"),
+    ("currency", ["환율"], "Currency", "%"),
+    ("commodity", ["원자재"], "Commodity", "%"),
 ]
 
 
@@ -120,34 +122,50 @@ def collect_headlines():
     return out[:140]
 
 
+def _decimals(name, unit):
+    if unit == "bp":
+        return 3
+    if name in ("엔/원", "유로/달러"):
+        return 4
+    if name in ("천연가스", "구리"):
+        return 3
+    return 2
+
+
 def market_tables(latest):
-    """latest.json tables -> 표시용 행 (종가, 전일대비, 1주대비)."""
-    tables = []
+    """latest.json tables -> {area: 표시용 표} (종가, 전일비, 1D, 1W, 1M)."""
+    tables = {}
     src = latest.get("tables", {})
-    for key, title, unit in TABLE_ORDER:
-        t = src.get(key)
-        if not t or not t.get("rows"):
-            continue
-        rows = t["rows"]  # 최신순
-        cols = t.get("columns") or list(rows[0].get("values", {}))
-        out_rows = []
-        for col in cols:
-            vals = [(r["date"], r["values"].get(col)) for r in rows
-                    if r.get("values", {}).get(col) is not None]
-            if not vals:
+    for area, keys, title, unit in TABLE_ORDER:
+        out_rows, as_of = [], ""
+        for key in keys:
+            t = src.get(key)
+            if not t or not t.get("rows"):
                 continue
-            close = vals[0][1]
-            prev = vals[1][1] if len(vals) > 1 else None
-            week = vals[5][1] if len(vals) > 5 else (vals[-1][1] if len(vals) > 1 else None)
-            def chg(base):
-                if base is None or close is None:
-                    return None
-                return (close - base) * 100 if unit == "bp" else (close / base - 1) * 100
-            out_rows.append({"name": col, "close": close,
-                             "d1": chg(prev), "w1": chg(week)})
+            rows = t["rows"]  # 최신순
+            as_of = max(as_of, rows[0]["date"])
+            cols = t.get("columns") or list(rows[0].get("values", {}))
+            for col in cols:
+                vals = [(r["date"], r["values"].get(col)) for r in rows
+                        if r.get("values", {}).get(col) is not None]
+                if not vals:
+                    continue
+                close = vals[0][1]
+                def at(i):
+                    return vals[i][1] if len(vals) > i else None
+                def chg(base):
+                    if base is None or close is None:
+                        return None
+                    return (close - base) * 100 if unit == "bp" else (close / base - 1) * 100
+                prev = at(1)
+                change = None
+                if prev is not None and close is not None:
+                    change = (close - prev) * 100 if unit == "bp" else close - prev
+                out_rows.append({"name": col, "close": close, "change": change,
+                                 "d1": chg(prev), "w1": chg(at(5)), "m1": chg(at(21)),
+                                 "decimals": _decimals(col, unit)})
         if out_rows:
-            tables.append({"title": title, "unit": unit,
-                           "asOf": rows[0]["date"], "rows": out_rows})
+            tables[area] = {"title": title, "unit": unit, "asOf": as_of, "rows": out_rows}
     return tables
 
 
@@ -155,7 +173,7 @@ def build_prompt(headlines, tables, report_date, target_date):
     lines = [f"[{i}] ({h['source']}) {h['title']}" + (f" — {h['desc']}" if h["desc"] else "")
              for i, h in enumerate(headlines)]
     market = []
-    for t in tables:
+    for t in tables.values():
         for r in t["rows"]:
             d1 = f"{r['d1']:+.2f}{t['unit']}" if r["d1"] is not None else "-"
             market.append(f"{r['name']} {r['close']} ({d1})")
@@ -312,16 +330,6 @@ def fetch_charts(target_date="", store_path="data/store.json"):
     return charts
 
 
-def _svg_line(series, x0, x1, y0, y1, vmin, vmax):
-    """시계열 -> SVG polyline points 문자열. x는 인덱스 기준 균등 배치."""
-    n = len(series)
-    pts = []
-    for i, (_, v) in enumerate(series):
-        x = x0 + (x1 - x0) * (i / (n - 1) if n > 1 else 0)
-        y = y1 - (y1 - y0) * ((v - vmin) / (vmax - vmin) if vmax > vmin else 0.5)
-        pts.append(f"{x:.1f},{y:.1f}")
-    return " ".join(pts)
-
 
 def _padded_range(series):
     vals = [v for _, v in series]
@@ -330,77 +338,82 @@ def _padded_range(series):
     return lo - pad, hi + pad
 
 
-def svg_dual_chart(left, right, left_name, right_name):
-    """KOSPI(좌축, 네이비)/KOSDAQ(우축, 브라스) 이중축 라인 차트."""
-    if len(left) < 20 or len(right) < 20:
-        return ""
-    W, H, L, R, T, B = 560, 230, 52, 52, 26, 30
-    x0, x1, y0, y1 = L, W - R, T, H - B
-    lmin, lmax = _padded_range(left)
-    rmin, rmax = _padded_range(right)
-    grid, labels = [], []
-    for i in range(5):
-        frac = i / 4
-        y = y1 - (y1 - y0) * frac
-        grid.append(f'<line x1="{x0}" y1="{y:.1f}" x2="{x1}" y2="{y:.1f}" '
-                    f'stroke="#d9e2ef" stroke-width="1"/>')
-        labels.append(
-            f'<text x="{x0 - 6}" y="{y + 4:.1f}" text-anchor="end" '
-            f'font-size="11" fill="#5d6f88">{lmin + (lmax - lmin) * frac:,.0f}</text>'
-            f'<text x="{x1 + 6}" y="{y + 4:.1f}" '
-            f'font-size="11" fill="#5d6f88">{rmin + (rmax - rmin) * frac:,.0f}</text>')
-    mid = left[len(left) // 2][0]
-    return (
-        f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" '
-        f'aria-label="{esc(left_name)} {esc(right_name)} 최근 1년 추이">'
-        f'<text x="{x0}" y="14" font-size="12" font-weight="700" fill="#0f3687">'
-        f'— {esc(left_name)} {left[-1][1]:,.2f}</text>'
-        f'<text x="{x0 + 170}" y="14" font-size="12" font-weight="700" fill="#b08a3c">'
-        f'— {esc(right_name)} {right[-1][1]:,.2f}</text>'
-        + "".join(grid) + "".join(labels)
-        + f'<polyline fill="none" stroke="#b08a3c" stroke-width="1.6" '
-          f'points="{_svg_line(right, x0, x1, y0, y1, rmin, rmax)}"/>'
-        + f'<polyline fill="none" stroke="#0f3687" stroke-width="1.8" '
-          f'points="{_svg_line(left, x0, x1, y0, y1, lmin, lmax)}"/>'
-        + f'<text x="{x0}" y="{H - 8}" font-size="11" fill="#5d6f88">{esc(left[0][0])}</text>'
-        + f'<text x="{(x0 + x1) / 2:.0f}" y="{H - 8}" text-anchor="middle" '
-          f'font-size="11" fill="#5d6f88">{esc(mid)}</text>'
-        + f'<text x="{x1}" y="{H - 8}" text-anchor="end" font-size="11" '
-          f'fill="#5d6f88">{esc(left[-1][0])}</text></svg>')
+def _month_ticks(dates, max_ticks=7):
+    """월 시작 지점 틱, 최대 max_ticks개로 솎아낸다 (현행 차트와 동일)."""
+    seen, out = set(), []
+    for i, d in enumerate(dates):
+        key = d[:7]
+        if key not in seen:
+            seen.add(key)
+            out.append(i)
+    while len(out) > max_ticks:
+        out = out[::2]
+    return out
 
 
-def svg_single_chart(series, name, unit="%"):
-    """US 10Y 단일 라인 + 옅은 면적 채우기."""
-    if len(series) < 20:
-        return ""
-    W, H, L, R, T, B = 560, 230, 52, 16, 26, 30
-    x0, x1, y0, y1 = L, W - R, T, H - B
-    vmin, vmax = _padded_range(series)
-    pts = _svg_line(series, x0, x1, y0, y1, vmin, vmax)
-    grid, labels = [], []
+def _line_chart_svg(series, height, left_w, right_w, left_color, right_color,
+                    left_fmt, right_fmt, aria, area=False):
+    """현행 스냅샷 lineChart와 동일한 SVG. series: [{name,color,points,axis,width}]."""
+    W, H, mL, mR, mT, mB = 560, height, left_w, right_w, 6, 20
+    iw, ih = W - mL - mR, H - mT - mB
+    dates = [d for d, _ in series[0]["points"]]
+    n = len(dates)
+    domains = {}
+    for axis in ("left", "right"):
+        vals = [v for sr in series if sr.get("axis", "left") == axis
+                for _, v in sr["points"]]
+        if vals:
+            domains[axis] = _padded_range([(None, v) for v in vals])
+
+    def x(i):
+        return mL + (iw / 2 if n <= 1 else iw * i / (n - 1))
+
+    def y(axis, v):
+        lo, hi = domains[axis]
+        return mT + ih * (1 - (v - lo) / (hi - lo))
+
+    svg = [f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="{esc(aria)}">']
+    if area:
+        pts = series[0]["points"]
+        path = "".join(("M" if i == 0 else "L") + f"{x(i):.1f},{y('left', v):.1f}"
+                       for i, (_, v) in enumerate(pts))
+        path += f"L{x(n - 1):.1f},{mT + ih}L{x(0):.1f},{mT + ih}Z"
+        svg.append(f'<path d="{path}" fill="#e1ebf9" fill-opacity="0.75" stroke="none"/>')
+    lo, hi = domains["left"]
     for i in range(5):
-        frac = i / 4
-        y = y1 - (y1 - y0) * frac
-        grid.append(f'<line x1="{x0}" y1="{y:.1f}" x2="{x1}" y2="{y:.1f}" '
-                    f'stroke="#d9e2ef" stroke-width="1"/>')
-        labels.append(
-            f'<text x="{x0 - 6}" y="{y + 4:.1f}" text-anchor="end" font-size="11" '
-            f'fill="#5d6f88">{vmin + (vmax - vmin) * frac:.2f}{unit}</text>')
-    mid = series[len(series) // 2][0]
-    return (
-        f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" '
-        f'aria-label="{esc(name)} 최근 1년 추이">'
-        f'<text x="{x0}" y="14" font-size="12" font-weight="700" fill="#0f3687">'
-        f'— {esc(name)} {series[-1][1]:.3f}{unit}</text>'
-        + "".join(grid) + "".join(labels)
-        + f'<polygon fill="#e1ebf9" stroke="none" '
-          f'points="{x0},{y1} {pts} {x1},{y1}"/>'
-        + f'<polyline fill="none" stroke="#0f3687" stroke-width="1.8" points="{pts}"/>'
-        + f'<text x="{x0}" y="{H - 8}" font-size="11" fill="#5d6f88">{esc(series[0][0])}</text>'
-        + f'<text x="{(x0 + x1) / 2:.0f}" y="{H - 8}" text-anchor="middle" '
-          f'font-size="11" fill="#5d6f88">{esc(mid)}</text>'
-        + f'<text x="{x1}" y="{H - 8}" text-anchor="end" font-size="11" '
-          f'fill="#5d6f88">{esc(series[-1][0])}</text></svg>')
+        v = lo + (hi - lo) * i / 4
+        yy = y("left", v)
+        svg.append(f'<line x1="{mL}" x2="{W - mR}" y1="{yy:.1f}" y2="{yy:.1f}" stroke="#e3eaf4"/>'
+                   f'<text x="{mL - 5}" y="{yy:.1f}" dy="3.5" text-anchor="end" '
+                   f'font-size="11" fill="{left_color}">{esc(left_fmt(v))}</text>')
+    if "right" in domains:
+        lo, hi = domains["right"]
+        for i in range(5):
+            v = lo + (hi - lo) * i / 4
+            svg.append(f'<text x="{W - mR + 5}" y="{y("right", v):.1f}" dy="3.5" '
+                       f'font-size="11" fill="{right_color}">{esc(right_fmt(v))}</text>')
+    svg.append(f'<line x1="{mL}" x2="{W - mR}" y1="{mT + ih}" y2="{mT + ih}" stroke="#d9e2ef"/>')
+    for i in _month_ticks(dates):
+        d = dates[i]
+        svg.append(f'<text x="{x(i):.1f}" y="{H - 5}" text-anchor="middle" '
+                   f'font-size="11" fill="#5d6f88">{d[2:4]}.{d[5:7]}</text>')
+    for sr in series:
+        axis = sr.get("axis", "left")
+        path = "".join(("M" if i == 0 else "L") + f"{x(i):.1f},{y(axis, v):.1f}"
+                       for i, (_, v) in enumerate(sr["points"]))
+        svg.append(f'<path d="{path}" fill="none" stroke="{sr["color"]}" '
+                   f'stroke-width="{sr.get("width", 1.9)}" stroke-linejoin="round" '
+                   f'stroke-linecap="round"/>')
+        last = sr["points"][-1][1]
+        svg.append(f'<circle cx="{x(n - 1):.1f}" cy="{y(axis, last):.1f}" r="3" '
+                   f'fill="{sr["color"]}" stroke="#fff" stroke-width="1.2"/>')
+    svg.append(f'<line class="hover-line" x1="0" x2="0" y1="{mT}" y2="{mT + ih}" '
+               f'stroke="#b08a3c" stroke-width="1" opacity="0"/></svg>')
+    hover = {"dates": dates, "W": W, "mL": mL, "iw": iw,
+             "series": [{"name": sr["name"], "color": sr["color"],
+                         "points": [[d, v] for d, v in sr["points"]]}
+                        for sr in series]}
+    return "".join(svg), hover
 
 
 def _span_label(series):
@@ -414,21 +427,60 @@ def _span_label(series):
     return f"최근 {max(1, round(days / 30))}개월"
 
 
-def chart_sections(charts):
-    """차트 섹션 HTML. 데이터 없으면 해당 섹션 생략."""
-    out = []
-    dual = svg_dual_chart(charts.get("KOSPI") or [], charts.get("KOSDAQ") or [],
-                          "KOSPI", "KOSDAQ")
-    if dual:
-        out.append(f'<section><div class="sec-bar"><h2>국내 증시 추이 ({_span_label(charts.get("KOSPI") or [])})</h2>'
-                   '<span class="right">KOSPI · KOSDAQ</span></div>'
-                   f'<div class="sec-body chart-body">{dual}</div></section>')
-    single = svg_single_chart(charts.get("US10Y") or [], "US 10Y")
-    if single:
-        out.append(f'<section><div class="sec-bar"><h2>US 10Y 금리 ({_span_label(charts.get("US10Y") or [])})</h2>'
-                   '<span class="right">미 국채 10년</span></div>'
-                   f'<div class="sec-body chart-body">{single}</div></section>')
-    return "".join(out)
+def kr_chart_block(charts):
+    """국내 증시 추이 섹션 상단 차트 (범례·캡션 포함). 데이터 없으면 ('', None)."""
+    kospi = charts.get("KOSPI") or []
+    kosdaq = charts.get("KOSDAQ") or []
+    if len(kospi) < CHART_MIN_POINTS or len(kosdaq) < CHART_MIN_POINTS:
+        return "", None
+    series = [
+        {"name": "KOSPI", "points": kospi, "color": "#0f3687", "axis": "left", "width": 1.9},
+        {"name": "KOSDAQ", "points": kosdaq, "color": "#5b8cc9", "axis": "right", "width": 1.7},
+    ]
+    span = _span_label(kospi)
+    svg, hover = _line_chart_svg(
+        series, height=228, left_w=50, right_w=42,
+        left_color="#0f3687", right_color="#5b8cc9",
+        left_fmt=lambda v: f"{round(v):,}", right_fmt=lambda v: f"{round(v):,}",
+        aria=f"{span} KOSPI·KOSDAQ 추이 ({kospi[0][0]}부터 {kospi[-1][0]}까지)")
+    hover.update({"decimals": 2, "unit": ""})
+    cap = f'<span>{span} · {kospi[0][0]} ~ {kospi[-1][0]}</span>'
+    for sr in series:
+        pts = sr["points"]
+        if pts and pts[0][1]:
+            r = (pts[-1][1] - pts[0][1]) / pts[0][1] * 100
+            cap += f'<span class="{move_class(r)}">{sr["name"]} {fmt_signed(r, 1, "%")}</span>'
+    legend = "".join(f'<span><i style="background:{sr["color"]}"></i>{sr["name"]}</span>'
+                     for sr in series)
+    block = (f'<figure id="fig-kr"><div class="legend">{legend}</div>'
+             f'<div class="chart">{svg}</div><div class="tip"></div>'
+             f'<figcaption>{cap}</figcaption></figure>')
+    return block, hover
+
+
+def fi_chart_block(charts):
+    """Fixed Income 섹션 상단 US 10Y 차트. 데이터 없으면 ('', None)."""
+    pts = charts.get("US10Y") or []
+    if len(pts) < CHART_MIN_POINTS:
+        return "", None
+    series = [{"name": "US 10Y", "points": pts, "color": "#b08a3c", "axis": "left"}]
+    span = _span_label(pts)
+    svg, hover = _line_chart_svg(
+        series, height=168, left_w=44, right_w=8,
+        left_color="#5d6f88", right_color="#5d6f88",
+        left_fmt=lambda v: f"{v:.1f}%", right_fmt=lambda v: f"{v:.1f}%",
+        aria=f"{span} US 10Y 금리 추이 ({pts[0][0]}부터 {pts[-1][0]}까지)", area=True)
+    hover.update({"decimals": 3, "unit": "%"})
+    last, first = pts[-1][1], pts[0][1]
+    diff_bp = (last - first) * 100
+    vs = "1년 전 대비" if span == "최근 1년" else "기간초 대비"
+    cap = (f'<span>US 10Y {span} · {pts[0][0]} ~ {pts[-1][0]}</span>'
+           f'<span>현재 {last:.3f}%</span>'
+           f'<span class="{move_class(diff_bp)}">{vs} {fmt_signed(diff_bp, 0, "bp")}</span>')
+    block = (f'<figure id="fig-fi"><div class="chart">{svg}</div>'
+             f'<div class="tip"></div><figcaption>{cap}</figcaption></figure>')
+    return block, hover
+
 
 
 def fake_charts():
@@ -445,124 +497,406 @@ def fake_charts():
 
 
 CSS = """
-:root{color-scheme:light;--bg:#edf1f7;--surface:#fff;--text:#16263e;--dim:#5d6f88;
---border:#d9e2ef;--navy:#0f3687;--sky:#e1ebf9;--brass:#b08a3c;--up:#c62f3b;--down:#2456c8;
-font-family:"Pretendard Variable",Pretendard,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}
-a{color:inherit;text-decoration:none}a:hover{text-decoration:underline;text-underline-offset:3px}
-main{max-width:1180px;margin:0 auto;padding:20px 16px 36px}
-.sheet{background:var(--surface);border:1px solid var(--border);border-radius:10px;
-box-shadow:0 1px 3px rgba(15,54,135,.07);padding:20px 24px 26px}
-.cover-top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;align-items:baseline}
-.cover-team{font-size:15px;font-weight:600;color:var(--navy)}.cover-date{font-size:14px;font-weight:500}
-.cover-band{margin-top:8px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;
-background:var(--sky);border-bottom:3px solid var(--brass);padding:10px 12px;align-items:center}
-.cover-run{font-size:16px;font-weight:800;color:var(--navy)}
-.cover-snapshot{text-align:right}.cover-snapshot .big{font-size:21px;font-weight:800;color:var(--navy)}
-.cover-snapshot .basis{font-size:12px;color:var(--dim)}
+  /* Bright finance tone following the Excel Overview cover: white sheet,
+     navy #0F3687, light-blue section bars #E1EBF9, brass accents.
+     The cover is a printed form, so it stays light in both system modes. */
+  :root{
+    color-scheme: light;
+    --bg:#edf1f7; --surface:#ffffff; --surface-alt:#f4f7fc;
+    --text:#16263e; --dim:#5d6f88; --border:#d9e2ef;
+    --navy:#0f3687; --sky:#e1ebf9; --brass:#b08a3c;
+    --up:#c62f3b; --down:#2456c8; --kosdaq:#5b8cc9;
+    --radius:10px;
+    font-family:"Pretendard Variable",Pretendard,-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{margin:0;background:var(--bg);color:var(--text);
+    padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px));}
+  a{color:inherit;text-decoration:none}
+  a:hover{text-decoration:underline;text-underline-offset:3px}
+  a:focus-visible{outline:2px solid var(--navy);outline-offset:2px;border-radius:2px}
+  .tnum{font-variant-numeric:tabular-nums}
+  .up{color:var(--up)} .down{color:var(--down)} .flat{color:var(--dim)}
+
+  main{max-width:1180px;margin:0 auto;padding:14px 12px 28px}
+  @media(min-width:640px){main{padding:20px 16px 36px}}
+
+  .sheet{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
+    box-shadow:0 1px 3px rgba(15,54,135,.07);padding:16px 16px 20px}
+  @media(min-width:640px){.sheet{padding:20px 24px 26px}}
+
+  .cover-top{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 16px}
+  .cover-team{font-size:15px;font-weight:600;color:var(--navy);letter-spacing:-.01em}
+  .cover-date{font-size:14px;font-weight:500}
+  .cover-band{margin-top:8px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 16px;
+    background:var(--sky);border-bottom:3px solid var(--brass);padding:10px 12px}
+  .cover-run{font-size:16px;font-weight:800;letter-spacing:-.02em;color:var(--navy)}
+  .cover-snapshot{text-align:right}
+  .cover-snapshot .big{font-size:21px;font-weight:800;letter-spacing:-.02em;color:var(--navy);line-height:1.15}
+  .cover-snapshot .basis{font-size:12px;color:var(--dim);margin-top:1px}
+
+  /* Two independent columns on desktop so a tall section (news, charts)
+     never leaves a blank gap under its shorter neighbour; the columns are
+     balanced by height. On phone the column wrappers dissolve and sections
+     stack in reading order. */
+  .cover-grid{display:flex;flex-direction:column;gap:20px;margin-top:20px}
+  .col{display:contents}
+  .a-summary{order:1}.a-news{order:2}.a-econ{order:3}.a-kr{order:4}
+  .a-us{order:5}.a-global{order:6}.a-fi{order:7}.a-currency{order:8}
+  .a-commodity{order:9}
+  .a-deals{margin-top:20px}
+  @media(min-width:1024px){
+    .cover-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 32px;align-items:start}
+    .col{display:flex;flex-direction:column;gap:20px;min-width:0}
+    /* Column assignment above is the desktop order; the .a-* order values
+       only sequence the single-column phone stack. */
+    .cover-grid section{order:0}
+  }
+  section{min-width:0}
+  .sec-bar{display:flex;align-items:baseline;justify-content:space-between;gap:8px;
+    background:var(--sky);border-top:1px solid var(--navy);border-bottom:1px solid var(--navy);
+    padding:6px 10px}
+  .sec-bar h2{margin:0;font-size:15px;font-weight:700;letter-spacing:-.01em;color:var(--navy)}
+  .sec-bar .right{flex-shrink:0;font-size:12px;color:var(--dim)}
+  .sec-body{padding:10px 4px 0}
+
+  .summary-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+  .summary-list li{display:flex;gap:8px;font-size:15px;line-height:1.65;word-break:keep-all}
+  .summary-list .dot{flex-shrink:0;width:6px;height:6px;border-radius:50%;background:var(--brass);margin-top:9px}
+
+  .news-list{list-style:none;margin:0;padding:0}
+  .news-list li{padding:8px 0;border-bottom:1px solid var(--border)}
+  .news-list li:first-child{padding-top:0}
+  .news-list li:last-child{border-bottom:0;padding-bottom:0}
+  .item-title{font-size:15px;font-weight:600;line-height:1.45;word-break:keep-all;display:inline-block;padding:2px 0}
+  .item-summary{margin:2px 0 0;font-size:14px;line-height:1.6;color:var(--dim);word-break:keep-all}
+
+  table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+  th{font-size:12px;font-weight:600;color:var(--dim);text-align:right;
+    padding:4px 8px 4px 0;border-bottom:1px solid rgba(93,111,136,.5);white-space:nowrap}
+  th:first-child{text-align:left}
+  th:last-child,td:last-child{padding-right:0}
+  td{padding:6px 8px 6px 0;border-bottom:1px solid rgba(217,226,239,.7);text-align:right;white-space:nowrap}
+  td:first-child{text-align:left;font-weight:500;white-space:normal;word-break:keep-all}
+  tr:last-child td{border-bottom:0}
+  td.close{font-weight:700}
+  .col-change{display:none}
+  @media(min-width:640px){.col-change{display:table-cell}}
+  td a{display:inline-block;padding:3px 0}
+  @media(max-width:560px){
+    table{font-size:12px}
+    th,td{padding-right:5px}
+    .cover-team{font-size:14px}
+    .cover-run{font-size:15px}
+    .cover-snapshot .big{font-size:18px}
+    .sec-bar .right{font-size:11px}
+  }
+
+  figure{margin:0;position:relative}
+  .chart{width:100%}
+  .chart svg{display:block;width:100%;height:auto}
+  figcaption{margin-top:4px;display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--dim)}
+  .legend{display:flex;gap:14px;justify-content:flex-end;font-size:12px;margin-bottom:2px}
+  .legend span{display:inline-flex;align-items:center;gap:5px}
+  .legend i{display:inline-block;width:16px;height:2px;border-radius:1px}
+  .tip{position:absolute;pointer-events:none;background:#fff;border:1px solid var(--border);
+    border-radius:8px;box-shadow:0 4px 14px rgba(15,54,135,.14);padding:6px 10px;font-size:12px;
+    line-height:1.55;opacity:0;transition:opacity .12s;z-index:2;white-space:nowrap}
+  .tip b{display:block}
+  .tip .tnum{font-weight:700}
+
+  .deal-group{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid var(--border)}
+  .deal-group:first-child{padding-top:0}
+  .deal-group:last-child{border-bottom:0;padding-bottom:0}
+  .deal-cat{flex-shrink:0;width:86px;border-right:1px solid var(--border);padding-right:12px;
+    text-align:center;font-size:14px;font-weight:800;color:var(--navy);padding-top:2px}
+  @media(max-width:480px){.deal-cat{width:64px;padding-right:8px;font-size:13px}}
+  .deal-items{list-style:none;margin:0;padding:0;display:grid;gap:10px;min-width:0;flex:1}
+  .deal-empty{margin:0;font-size:14px;color:var(--dim)}
+
+  .sheet-foot{margin-top:22px;padding-top:12px;border-top:1px solid var(--border);
+    display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;
+    font-size:12px;color:var(--dim)}
+  @media print{
+    body{background:#fff} main{padding:0;max-width:none}
+    .sheet{border:0;box-shadow:none;border-radius:0}
+  }
 .preview-tag{display:inline-block;background:var(--brass);color:#fff;font-size:11px;font-weight:700;
-border-radius:4px;padding:2px 7px;vertical-align:2px;margin-left:8px}
-.grid{display:grid;grid-template-columns:1fr;gap:20px;margin-top:20px}
-@media(min-width:1024px){.grid{grid-template-columns:1fr 1fr;gap:20px 32px}}
-section{min-width:0}.sec-bar{display:flex;justify-content:space-between;align-items:baseline;gap:8px;
-background:var(--sky);border-top:1px solid var(--navy);border-bottom:1px solid var(--navy);padding:6px 10px}
-.sec-bar h2{margin:0;font-size:15px;font-weight:700;color:var(--navy)}
-.sec-bar .right{font-size:12px;color:var(--dim)}.sec-body{padding:10px 4px 0}
-.summary-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
-.summary-list li{display:flex;gap:8px;font-size:15px;line-height:1.65;word-break:keep-all}
-.dot{flex-shrink:0;width:6px;height:6px;border-radius:50%;background:var(--brass);margin-top:9px}
-.news-list{list-style:none;margin:0;padding:0}.news-list li{padding:8px 0;border-bottom:1px solid var(--border)}
-.news-list li:last-child{border-bottom:0}
-.item-title{font-size:15px;font-weight:600;line-height:1.45;word-break:keep-all}
-.item-summary{margin:2px 0 0;font-size:14px;line-height:1.6;color:var(--dim);word-break:keep-all}
-table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
-th{font-size:12px;font-weight:600;color:var(--dim);text-align:right;padding:4px 8px 4px 0;
-border-bottom:1px solid rgba(93,111,136,.5);white-space:nowrap}th:first-child{text-align:left}
-td{padding:6px 8px 6px 0;border-bottom:1px solid rgba(217,226,239,.7);text-align:right;white-space:nowrap}
-td:first-child{text-align:left;font-weight:500}tr:last-child td{border-bottom:0}
-td.close{font-weight:700}.up{color:var(--up)}.down{color:var(--down)}.flat{color:var(--dim)}
-.chart-body svg{display:block;max-width:100%;height:auto}
-.deals{margin-top:20px}.deal-group{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid var(--border)}
-.deal-group:last-child{border-bottom:0}
-.deal-cat{flex-shrink:0;width:86px;border-right:1px solid var(--border);padding-right:12px;
-text-align:center;font-size:14px;font-weight:800;color:var(--navy)}
-.deal-items{list-style:none;margin:0;padding:0;display:grid;gap:10px;flex:1;min-width:0}
-.deal-empty{margin:0;font-size:14px;color:var(--dim)}
-.sheet-foot{margin-top:22px;padding-top:12px;border-top:1px solid var(--border);
-display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;font-size:12px;color:var(--dim)}
+border-radius:4px;padding:2px 7px;vertical-align:2px;margin-left:8px;letter-spacing:0}
 """
+
 
 
 def esc(s):
     return html.escape(str(s if s is not None else ""), quote=True)
 
 
-def fmt_change(v, unit):
+def move_class(v):
+    return "flat" if v is None or v == 0 else ("up" if v > 0 else "down")
+
+
+def fmt_move(v, unit):
     if v is None:
-        return '<span class="flat">-</span>'
-    cls = "up" if v > 0 else "down" if v < 0 else "flat"
-    dec = 1 if unit == "bp" else 2
-    return f'<span class="{cls}">{v:+.{dec}f}{unit}</span>'
+        return "-"
+    arrow = "▲" if v > 0 else ("▼" if v < 0 else "")
+    return f"{arrow}{abs(v):.2f}{unit}"
 
 
-def render(report_date, target_date, curation, tables, charts=None):
+def fmt_signed(v, decimals, unit):
+    return f"{'+' if v >= 0 else ''}{v:.{decimals}f}{unit}"
+
+
+def section_html(area, title, right, body):
+    right_html = f'<span class="right">{esc(right)}</span>' if right else ""
+    return (f'<section class="a-{area}"><div class="sec-bar"><h2>▪ {esc(title)}</h2>'
+            f'{right_html}</div><div class="sec-body">{body}</div></section>')
+
+
+def market_table_html(t):
+    rows = []
+    for r in t["rows"]:
+        change = "-" if r["change"] is None else fmt_signed(r["change"], 2, "")
+        rows.append(
+            f'<tr><td>{esc(r["name"])}</td>'
+            f'<td class="close">{r["close"]:,.{r["decimals"]}f}</td>'
+            f'<td class="col-change {move_class(r["change"])}">{change}</td>'
+            f'<td class="{move_class(r["d1"])}">{fmt_move(r["d1"], t["unit"])}</td>'
+            f'<td class="{move_class(r["w1"])}">{fmt_move(r["w1"], t["unit"])}</td>'
+            f'<td class="{move_class(r["m1"])}">{fmt_move(r["m1"], t["unit"])}</td></tr>')
+    return ('<table><thead><tr><th>지수</th><th>종가</th>'
+            '<th class="col-change">전일비</th><th>1D</th><th>1W</th><th>1M</th></tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table>')
+
+
+def econ_table_html(rows):
+    body = []
+    for r in rows:
+        label = (f'<a href="{esc(r["url"])}" target="_blank" rel="noreferrer">{esc(r["label"])}</a>'
+                 if r.get("url") else esc(r["label"]))
+        body.append(
+            f'<tr><td style="color:var(--dim);white-space:normal;word-break:keep-all">{esc(r["upcoming"])}</td>'
+            f'<td style="text-align:left">{label}</td>'
+            f'<td>{esc(r["actual"])}</td><td>{esc(r["forecast"])}</td>'
+            f'<td>{esc(r["previous"])}</td></tr>')
+    return ('<table><thead><tr><th style="text-align:left">Upcoming</th>'
+            '<th style="text-align:left">지표</th><th>실제</th><th>예측</th><th>이전</th>'
+            f'</tr></thead><tbody>{"".join(body)}</tbody></table>')
+
+
+def item_list_html(items):
+    return "".join(
+        f'<li><a class="item-title" href="{esc(n["url"])}" target="_blank" rel="noreferrer">'
+        f'{esc(n["title"])}</a>'
+        + (f'<p class="item-summary">{esc(n["summary"])}</p>' if n.get("summary") else "")
+        + "</li>" for n in items)
+
+
+HOVER_JS = """
+function fmtNum(v, decimals){
+  return v.toLocaleString("en-US",{minimumFractionDigits:decimals,maximumFractionDigits:decimals});
+}
+function attachHover(figId, chart){
+  var fig = document.getElementById(figId);
+  if (!fig || !chart) return;
+  var svg = fig.querySelector("svg"), tip = fig.querySelector(".tip"),
+      line = fig.querySelector(".hover-line");
+  function x(i){ var n = chart.dates.length;
+    return chart.mL + (n <= 1 ? chart.iw / 2 : chart.iw * i / (n - 1)); }
+  function show(clientX){
+    var rect = svg.getBoundingClientRect();
+    var vx = (clientX - rect.left) / rect.width * chart.W;
+    var n = chart.dates.length, best = 0, bestDist = Infinity;
+    for (var i = 0; i < n; i++){
+      var dist = Math.abs(x(i) - vx);
+      if (dist < bestDist){ bestDist = dist; best = i; }
+    }
+    line.setAttribute("x1", x(best)); line.setAttribute("x2", x(best));
+    line.setAttribute("opacity", "0.7");
+    var html = "<b>" + chart.dates[best] + "</b>";
+    chart.series.forEach(function(s){
+      var pt = s.points[best];
+      if (pt) html += '<span style="color:' + s.color + '">' + s.name +
+        ' <span class="tnum">' + fmtNum(pt[1], chart.decimals) + chart.unit + "</span></span><br>";
+    });
+    tip.innerHTML = html; tip.style.opacity = "1";
+    var px = x(best) / chart.W * rect.width;
+    var flip = px > rect.width * 0.62;
+    tip.style.left = flip ? "" : (px + 10) + "px";
+    tip.style.right = flip ? (rect.width - px + 10) + "px" : "";
+    tip.style.top = "8px";
+  }
+  function hide(){ tip.style.opacity = "0"; line.setAttribute("opacity", "0"); }
+  svg.addEventListener("pointermove", function(e){ show(e.clientX); });
+  svg.addEventListener("pointerdown", function(e){ show(e.clientX); });
+  svg.addEventListener("pointerleave", hide);
+}
+attachHover("fig-kr", CHART_DATA.kr);
+attachHover("fig-fi", CHART_DATA.fi);
+"""
+
+
+def render(report_date, target_date, curation, tables, charts=None, econ=None):
+    charts = charts or {}
+    econ = econ or []
     weekday = "월화수목금토일"[datetime.strptime(report_date, "%Y-%m-%d").weekday()]
     y, m, d = report_date.split("-")
-    summary = "".join(f'<li><span class="dot"></span><span>{esc(s)}</span></li>'
-                      for s in curation["summary"]) or '<li>시황 요약 없음</li>'
-    news = "".join(
-        f'<li><a class="item-title" href="{esc(n["url"])}" target="_blank" rel="noopener">'
-        f'{esc(n["title"])}</a><p class="item-summary">{esc(n["summary"])}</p></li>'
-        for n in curation["news"]) or '<li class="deal-empty">선별된 뉴스 없음</li>'
-    table_html = []
-    for t in tables:
-        rows = "".join(
-            f'<tr><td>{esc(r["name"])}</td><td class="close">{r["close"]:,.2f}</td>'
-            f'<td>{fmt_change(r["d1"], t["unit"])}</td>'
-            f'<td>{fmt_change(r["w1"], t["unit"])}</td></tr>' for r in t["rows"])
-        table_html.append(
-            f'<section><div class="sec-bar"><h2>{esc(t["title"])}</h2>'
-            f'<span class="right">{esc(t["asOf"])} 종가</span></div><div class="sec-body">'
-            f'<table><thead><tr><th>지표</th><th>종가</th><th>전일</th><th>1주</th></tr></thead>'
-            f'<tbody>{rows}</tbody></table></div></section>')
+    date_ko = f"{y}년 {int(m)}월 {int(d)}일 ({weekday})"
+
+    summary_lines = [x for x in curation["summary"] if x.strip()]
+    summary = ('<ul class="summary-list">' + "".join(
+        f'<li><span class="dot"></span><span>{esc(x)}</span></li>'
+        for x in summary_lines) + "</ul>") if summary_lines else \
+        '<p class="deal-empty">시황 요약이 없습니다.</p>'
+    news = ('<ul class="news-list">' + item_list_html(curation["news"]) + "</ul>") \
+        if curation["news"] else '<p class="deal-empty">선별된 뉴스가 없습니다.</p>'
+
+    def basis(t):
+        return f'{t["asOf"]} 종가 · 변동 {t["unit"]}'
+
+    kr_block, kr_hover = kr_chart_block(charts)
+    fi_block, fi_hover = fi_chart_block(charts)
+
+    def table_section(area, chart_block=""):
+        t = tables.get(area)
+        if not t:
+            return ""
+        body = chart_block
+        if chart_block:
+            body += f'<div style="margin-top:12px">{market_table_html(t)}</div>'
+        else:
+            body = market_table_html(t)
+        return section_html(area, t["title"], basis(t), body)
+
     deals = []
     for g in curation["deals"]:
-        if g["items"]:
-            items = "".join(
-                f'<li><a class="item-title" href="{esc(n["url"])}" target="_blank" rel="noopener">'
-                f'{esc(n["title"])}</a><p class="item-summary">{esc(n["summary"])}</p></li>'
-                for n in g["items"])
-            body = f'<ul class="deal-items">{items}</ul>'
-        else:
-            body = '<p class="deal-empty">해당 기사 없음</p>'
-        deals.append(f'<div class="deal-group"><div class="deal-cat">{esc(g["category"])}</div>{body}</div>')
+        items = ('<ul class="deal-items">' + item_list_html(g["items"]) + "</ul>") \
+            if g["items"] else '<p class="deal-empty">오늘 선별된 딜 뉴스가 없습니다.</p>'
+        deals.append(f'<div class="deal-group"><div class="deal-cat">{esc(g["category"])}</div>{items}</div>')
+
+    chart_data = json.dumps({"kr": kr_hover, "fi": fi_hover},
+                            ensure_ascii=False).replace("</", "<\\/")
+    hover_js = HOVER_JS if (kr_hover or fi_hover) else ""
+    script = (f"<script>\n\"use strict\";\nvar CHART_DATA = {chart_data};\n"
+              f"{hover_js}</script>") if hover_js else ""
+
     return f"""<!doctype html>
-<html lang="ko"><head><meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<meta name="color-scheme" content="light" /><link rel="icon" href="data:," />
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light" />
+<link rel="icon" href="data:," />
 <title>CMRC IB Daily News Run — Gemini Preview</title>
+<meta name="description" content="CMRC Investment Banking Team Daily Snapshot — 시황 Summary, 주요 News, 시장 지표와 IB Deal Update" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
-<style>{CSS}</style></head>
-<body><main><div class="sheet">
-<div class="cover-top"><span class="cover-team">CMRC Investment Banking Team</span>
-<span class="cover-date">{y}년 {int(m)}월 {int(d)}일 ({weekday})</span></div>
-<div class="cover-band"><span class="cover-run">IB Daily News Run<span class="preview-tag">GEMINI PREVIEW</span></span>
-<span class="cover-snapshot"><span class="big">Daily Snapshot</span>
-<div class="basis">{esc(target_date)} 종가 기준 · 병행 평가용</div></span></div>
-<div class="grid">
-<section><div class="sec-bar"><h2>시황 Summary</h2></div>
-<div class="sec-body"><ul class="summary-list">{summary}</ul></div></section>
-<section><div class="sec-bar"><h2>주요 News</h2></div>
-<div class="sec-body"><ul class="news-list">{news}</ul></div></section>
-{chart_sections(charts or {})}
-{''.join(table_html)}
-</div>
-<section class="deals"><div class="sec-bar"><h2>IB Deal Update</h2></div>
-<div class="sec-body">{''.join(deals)}</div></section>
-<div class="sheet-foot"><span>CMRC IB Daily News Run</span>
-<span>Gemini 큐레이션 병행 평가본 — 현행 발행본이 아님</span></div>
-</div></main></body></html>
+<style>{CSS}</style>
+</head>
+<body>
+<main>
+  <div class="sheet">
+    <div class="cover-top"><div class="cover-team">CMRC Investment Banking TeamㅣDaily Snapshot</div>
+    <div class="cover-date">{date_ko}</div></div>
+    <div class="cover-band"><div class="cover-run">IB Daily News Run<span class="preview-tag">GEMINI PREVIEW</span></div>
+    <div class="cover-snapshot"><div class="big">Daily Snapshot</div>
+    <div class="basis">{esc(target_date)} 종가 기준</div></div></div>
+    <div class="cover-grid">
+      <div class="col">
+        {section_html("summary", "시황 Summary", f"{target_date} 마감", summary)}
+        {section_html("econ", "미국 주요 경제지표", "실제 · 예측 · 이전", econ_table_html(econ))}
+        {table_section("kr", kr_block)}
+        {table_section("currency")}
+        {table_section("global")}
+      </div>
+      <div class="col">
+        {section_html("news", "주요 News", "", news)}
+        {table_section("fi", fi_block)}
+        {table_section("us")}
+        {table_section("commodity")}
+      </div>
+    </div>
+    {section_html("deals", "IB Deal Update", "ECM · DCM · IPO · M&A · Real Asset", "".join(deals))}
+    <div class="sheet-foot"><span>CMRC Investment Banking Team</span>
+    <span>{date_ko} · {esc(target_date)} 종가 기준</span></div>
+  </div>
+</main>
+{script}
+</body>
+</html>
 """
+
+
+
+# ── 미국 주요 경제지표 (Trading Economics 캘린더) ─────────────────
+# 현행 스냅샷과 같은 5개 지표. 각 지표 페이지의 calendar-table에서
+# 최근 발표(실제·예측=컨센서스·이전)와 다음 발표일을 읽는다.
+# 수집 실패 시 값은 '-'로 두고 발행은 계속한다(숫자를 지어내지 않는다).
+ECON_INDICATORS = [
+    ("소비자물가지수(CPI, YoY)", "inflation-cpi"),
+    ("생산자물가지수(PPI, MoM)", "producer-price-inflation-mom"),
+    ("개인소비지출(PCE, YoY)", "pce-price-index-annual-change"),
+    ("ISM 제조업 PMI", "business-confidence"),
+    ("비농업고용지수(NFP)", "non-farm-payrolls"),
+]
+
+
+def _parse_econ_page(raw):
+    """지표 페이지 -> (최근 발표 행, 다음 발표일) 또는 None.
+
+    행: [날짜, 시각, 지표명, 기준월, 실제, 이전, 컨센서스, TEForecast]
+    """
+    i = raw.find('id="calendar-table"')
+    if i < 0:
+        return None
+    rows = []
+    for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", raw[i:i + 30000], re.S):
+        cells = [re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", c))).strip()
+                 for c in re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S)]
+        if len(cells) >= 8 and re.match(r"\d{4}-\d{2}-\d{2}$", cells[0]):
+            rows.append(cells)
+    released = [r for r in rows if r[4]]
+    if not released:
+        return None
+    latest = released[-1]
+    previous = latest[5]
+    if not previous and len(released) > 1:
+        previous = released[-2][4]  # 이전 칸이 비면 직전 발표 실제값
+    upcoming = next((r[0] for r in rows if not r[4] and r[0] > latest[0]), "")
+    return latest, previous, upcoming
+
+
+def fetch_econ():
+    out = []
+    for label, slug in ECON_INDICATORS:
+        url = f"https://tradingeconomics.com/united-states/{slug}"
+        row = {"label": label, "url": url, "actual": "-", "forecast": "-",
+               "previous": "-", "upcoming": ""}
+        try:
+            parsed = _parse_econ_page(fetch(url, timeout=25).decode("utf-8", "ignore"))
+        except Exception as e:  # noqa: BLE001 - 지표 하나 실패로 발행을 막지 않는다
+            print(f"[warn] 경제지표 {label} 수집 실패: {e}", file=sys.stderr)
+            parsed = None
+        if parsed:
+            latest, previous, upcoming = parsed
+            def md(date):
+                _, mm, dd = date.split("-")
+                return f"{int(mm)}/{int(dd)}"
+            row.update({
+                "actual": latest[4] or "-",
+                "forecast": latest[6] or "-",
+                "previous": previous or "-",
+                "upcoming": f"{md(latest[0])} 발표" + (f" · 다음 {md(upcoming)}" if upcoming else ""),
+            })
+        out.append(row)
+    return out
+
+
+FAKE_ECON = [
+    {"label": label, "url": f"https://tradingeconomics.com/united-states/{slug}",
+     "actual": "3.7%", "forecast": "3.7%", "previous": "3.7%",
+     "upcoming": "12/10 발표 · 다음 1/13"}
+    for label, slug in ECON_INDICATORS
+]
 
 
 FAKE_HEADLINES = [
@@ -604,6 +938,7 @@ def main():
     if args.fake:
         headlines, raw = FAKE_HEADLINES, FAKE_GEMINI
         charts = fake_charts()
+        econ = FAKE_ECON
     else:
         headlines = collect_headlines()
         print(f"헤드라인 {len(headlines)}건 수집")
@@ -611,6 +946,8 @@ def main():
             raise SystemExit("헤드라인 수집 0건 — 소스 도달 불가, 발행 중단")
         raw = call_gemini(build_prompt(headlines, tables, report_date, target_date))
         charts = fetch_charts(target_date, args.store)
+        econ = fetch_econ()
+        print("경제지표: " + ", ".join(f"{r['label']} {r['actual']}" for r in econ))
         print("차트 데이터: " + ", ".join(f"{k} {len(v)}건" for k, v in charts.items()))
 
     curation = validate_curation(raw, headlines)
@@ -618,7 +955,7 @@ def main():
           + ", ".join(f"{g['category']} {len(g['items'])}" for g in curation["deals"]))
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render(report_date, target_date, curation, tables, charts), encoding="utf-8")
+    out.write_text(render(report_date, target_date, curation, tables, charts, econ), encoding="utf-8")
     print(f"작성 완료: {out}")
 
 
