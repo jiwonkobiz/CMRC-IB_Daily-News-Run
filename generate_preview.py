@@ -4,7 +4,8 @@
 GitHub Actions 안에서 돌며 docs/preview-gemini.html 만 만든다.
 현행 index.html(승인 카드 방식)은 건드리지 않는다. 품질 비교 후 전환 판단용.
 
-- 시장 데이터: data/latest.json (기존 수집 파이프라인 산출물)
+- 시장 데이터: data/latest.json (종가) + data/store.json (1D/1W/1M 히스토리.
+  latest는 최근 10행뿐이라 1M은 store 적립분으로 계산한다)
 - 경제지표: Trading Economics 캘린더 (현행 스냅샷과 같은 5개 지표)
 - 레이아웃: 현행 index.html과 동일 구성 (2열, 차트 내장, 전일비/1D/1W/1M)
 - 헤드라인: 연합인포맥스 RSS + 더벨 공개 목록 페이지(가능할 때) + 금융 RSS 폴백
@@ -132,31 +133,64 @@ def _decimals(name, unit):
     return 2
 
 
-def market_tables(latest):
-    """latest.json tables -> {area: 표시용 표} (종가, 전일비, 1D, 1W, 1M)."""
+def load_store_points(store_path):
+    """data/store.json -> points[표][컬럼][날짜]=값. 실패 시 {} (latest만으로 진행)."""
+    try:
+        store = json.loads(Path(store_path).read_text(encoding="utf-8"))
+        return store.get("points", {}) or {}
+    except Exception as e:  # noqa: BLE001 - store는 보완 소스
+        print(f"[warn] store.json 읽기 실패 ({store_path}): {e}", file=sys.stderr)
+        return {}
+
+
+def market_tables(latest, store_points=None, target_date=""):
+    """latest.json + store.json -> {area: 표시용 표} (종가, 전일비, 1D, 1W, 1M).
+
+    latest는 최근 10행뿐이라 1M(21영업일 전)은 store 적립 히스토리로 계산한다.
+    겹치는 날짜는 latest 우선. 기준일(target_date) 이후 값(장중 적립분)은
+    종가 기준을 지키기 위해 버린다. 변동 오프셋은 현행 스냅샷과 같은
+    1/5/21 영업일.
+    """
+    store_points = store_points or {}
     tables = {}
     src = latest.get("tables", {})
+    cap = target_date or max(
+        (r["date"] for t in src.values() for r in t.get("rows", [])), default="")
     for area, keys, title, unit in TABLE_ORDER:
         out_rows, as_of = [], ""
         for key in keys:
-            t = src.get(key)
-            if not t or not t.get("rows"):
-                continue
-            rows = t["rows"]  # 최신순
-            as_of = max(as_of, rows[0]["date"])
-            cols = t.get("columns") or list(rows[0].get("values", {}))
+            t = src.get(key) or {}
+            rows = t.get("rows") or []  # 최신순
+            store_cols = store_points.get(key) or {}
+            cols = t.get("columns") or list(store_cols)
+            if not cols and rows:
+                cols = list(rows[0].get("values", {}))
             for col in cols:
-                vals = [(r["date"], r["values"].get(col)) for r in rows
-                        if r.get("values", {}).get(col) is not None]
+                by_date = {}
+                for day, val in (store_cols.get(col) or {}).items():
+                    if val is not None:
+                        by_date[day] = val
+                for r in rows:  # 겹치는 날짜는 latest(최신 수집) 우선
+                    v = r.get("values", {}).get(col)
+                    if v is not None:
+                        by_date[r["date"]] = v
+                vals = sorted(((d, v) for d, v in by_date.items()
+                               if not cap or d <= cap), reverse=True)
                 if not vals:
                     continue
-                close = vals[0][1]
+                close_date, close = vals[0]
+                as_of = max(as_of, close_date)
+                if cap and close_date < cap:
+                    print(f"[warn] {key} {col} 종가가 기준일보다 오래됨 "
+                          f"({close_date} < {cap})", file=sys.stderr)
                 def at(i):
                     return vals[i][1] if len(vals) > i else None
                 def chg(base):
                     if base is None or close is None:
                         return None
-                    return (close - base) * 100 if unit == "bp" else (close / base - 1) * 100
+                    if unit == "bp":
+                        return (close - base) * 100
+                    return (close / base - 1) * 100 if base else None
                 prev = at(1)
                 change = None
                 if prev is not None and close is not None:
@@ -284,12 +318,7 @@ def _clean_series(pairs, target_date=""):
 
 def load_store_series(store_path, target_date=""):
     """data/store.json -> {'KOSPI': [...], 'KOSDAQ': [...], 'US10Y': [...]}."""
-    try:
-        store = json.loads(Path(store_path).read_text(encoding="utf-8"))
-        points = store.get("points", {})
-    except Exception as e:  # noqa: BLE001 - 차트는 부가 요소
-        print(f"[warn] store.json 읽기 실패 ({store_path}): {e}", file=sys.stderr)
-        return {name: [] for name in CHART_STORE_KEYS}
+    points = load_store_points(store_path)
     out = {}
     for name, (table, col, _sym) in CHART_STORE_KEYS.items():
         series = (points.get(table) or {}).get(col) or {}
@@ -470,6 +499,10 @@ def kr_chart_block(charts):
     """국내 증시 추이 섹션 상단 차트 (범례·캡션 포함). 데이터 없으면 ('', None)."""
     kospi = charts.get("KOSPI") or []
     kosdaq = charts.get("KOSDAQ") or []
+    # 두 시리즈의 날짜가 어긋나면 x축·호버 인덱스가 밀리므로 공통 날짜만 쓴다
+    common = {d for d, _ in kospi} & {d for d, _ in kosdaq}
+    kospi = [(d, v) for d, v in kospi if d in common]
+    kosdaq = [(d, v) for d, v in kosdaq if d in common]
     if len(kospi) < CHART_MIN_POINTS or len(kosdaq) < CHART_MIN_POINTS:
         return "", None
     series = [
@@ -672,13 +705,17 @@ def esc(s):
 
 
 def move_class(v):
-    return "flat" if v is None or v == 0 else ("up" if v > 0 else "down")
+    # 표시 자릿수(소수 2자리)에서 0.00으로 반올림되는 값은 보합으로 취급
+    # (▼0.00% 같은 표시 방지)
+    return "flat" if v is None or abs(v) < 0.005 else ("up" if v > 0 else "down")
 
 
 def fmt_move(v, unit):
     if v is None:
         return "-"
-    arrow = "▲" if v > 0 else ("▼" if v < 0 else "")
+    if abs(v) < 0.005:
+        return f"0.00{unit}"
+    arrow = "▲" if v > 0 else "▼"
     return f"{arrow}{abs(v):.2f}{unit}"
 
 
@@ -709,6 +746,8 @@ def market_table_html(t):
 
 
 def econ_table_html(rows):
+    if not rows:
+        return '<p class="deal-empty">경제지표 데이터가 없습니다.</p>'
     body = []
     for r in rows:
         label = (f'<a href="{esc(r["url"])}" target="_blank" rel="noreferrer">{esc(r["label"])}</a>'
@@ -799,7 +838,13 @@ def render(report_date, target_date, curation, tables, charts=None, econ=None):
     def table_section(area, chart_block=""):
         t = tables.get(area)
         if not t:
-            return ""
+            # 섹션이 통째로 사라지면 구성이 무너지므로 빈 상태로라도 유지
+            meta = next((x for x in TABLE_ORDER if x[0] == area), None)
+            if not meta:
+                return ""
+            return section_html(area, meta[2], "",
+                                chart_block or
+                                '<p class="deal-empty">시장 데이터가 없습니다.</p>')
         body = chart_block
         if chart_block:
             body += f'<div style="margin-top:12px">{market_table_html(t)}</div>'
@@ -938,6 +983,31 @@ FAKE_ECON = [
 ]
 
 
+def fake_store_points(latest, target_date):
+    """드라이런용 합성 히스토리: store가 없을 때 1M 계산 경로까지 검증한다."""
+    end = datetime.strptime(target_date or datetime.now(KST).strftime("%Y-%m-%d"),
+                            "%Y-%m-%d").date()
+    days = []
+    d = end
+    while len(days) < 30:
+        if d.weekday() < 5:
+            days.append(d.isoformat())
+        d -= timedelta(days=1)
+    points = {}
+    for key, t in (latest.get("tables") or {}).items():
+        rows = t.get("rows") or []
+        if not rows:
+            continue
+        points[key] = {}
+        for col in t.get("columns") or list(rows[0].get("values", {})):
+            close = rows[0].get("values", {}).get(col)
+            if close is None:
+                continue
+            points[key][col] = {day: close * (1 - 0.001 * i)
+                                for i, day in enumerate(days)}
+    return points
+
+
 FAKE_HEADLINES = [
     {"title": "코스피, 외국인 매도에 하락 마감", "url": "https://example.com/1",
      "desc": "코스피가 하락했다", "source": "더벨"},
@@ -972,7 +1042,15 @@ def main():
     latest = json.loads(Path(args.latest).read_text(encoding="utf-8"))
     target_date = latest.get("target_date") or ""
     report_date = datetime.now(KST).strftime("%Y-%m-%d")
-    tables = market_tables(latest)
+    store_points = load_store_points(args.store)
+    if args.fake and not store_points:
+        store_points = fake_store_points(latest, target_date)
+    tables = market_tables(latest, store_points, target_date)
+    missing = [f"{t['title']}:{r['name']}" for t in tables.values()
+               for r in t["rows"] if r["m1"] is None]
+    if missing:
+        print(f"[warn] 1M 계산 불가 (히스토리 부족): {', '.join(missing)}",
+              file=sys.stderr)
 
     if args.fake:
         headlines, raw = FAKE_HEADLINES, FAKE_GEMINI
