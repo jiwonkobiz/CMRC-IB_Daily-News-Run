@@ -101,9 +101,17 @@ def parse_rss(raw, source, limit=60):
         link = (it.findtext("link") or "").strip()
         desc = re.sub(r"<[^>]+>", " ", it.findtext("description") or "")
         desc = re.sub(r"\s+", " ", html.unescape(desc)).strip()[:300]
+        pub = (it.findtext("pubDate") or "").strip()
+        published = ""
+        if pub:
+            try:
+                from email.utils import parsedate_to_datetime
+                published = parsedate_to_datetime(pub).astimezone(KST).strftime("%Y-%m-%d %H:%M")
+            except Exception:
+                published = ""
         if title and link.startswith("http"):
             items.append({"title": html.unescape(title), "url": link,
-                          "desc": desc, "source": source})
+                          "desc": desc, "source": source, "published": published})
         if len(items) >= limit:
             break
     return items
@@ -253,7 +261,7 @@ def market_tables(latest, store_points=None, target_date=""):
 
 
 def build_prompt(headlines, tables, report_date, target_date):
-    lines = [f"[{i}] ({h['source']}) {h['title']}" + (f" — {h['desc']}" if h["desc"] else "")
+    lines = [f"[{i}] ({h['source']}" + (f", {h['published']}" if h.get("published") else "") + f") {h['title']}" + (f" — {h['desc']}" if h["desc"] else "")
              for i, h in enumerate(headlines)]
     market = []
     for t in tables.values():
@@ -267,8 +275,8 @@ def build_prompt(headlines, tables, report_date, target_date):
 아래 헤드라인 목록에서 골라 JSON만 출력하라. 설명·마크다운 금지.
 규칙:
 - summary: 시황 요약 3줄. 국내 증시 / 뉴욕·글로벌 / 금리·환율 순. 위 시장 지표 숫자를 정확히 인용하고, 없는 숫자는 만들지 마라.
-- news: 주요 뉴스 5건. 시장·거시·자본시장 관련만. 중복 주제는 하나만.
-- deals: ECM, DCM, IPO, M&A, Real Asset 각 1~2건. 해당 카테고리 기사가 목록에 없으면 빈 배열. 억지로 채우지 마라. 아래 정의에 엄격히 맞는 기사만 넣어라. 애매하면 넣지 마라.
+- news: 주요 뉴스 5건. 시장·거시·자본시장 관련만. 중복 주제는 하나만. 같은 중요도면 발행 시각이 가장 최근인 기사를 우선하라.
+- deals: ECM, DCM, IPO, M&A, Real Asset 각 1~2건. 각 카테고리 안에서 발행 시각이 가장 최근인 거래부터 우선하라. 전일 종가 기준일 이후~보고서 아침 사이 나온 기사를 먼저 고르고, 오래된 기사는 최근 후보가 없을 때만 써라. 해당 카테고리 기사가 목록에 없으면 빈 배열. 억지로 채우지 마라. 아래 정의에 엄격히 맞는 기사만 넣어라. 애매하면 넣지 마라.
   ECM=주식 자본시장 거래만: 유상증자, CB/BW/EB 발행, 블록딜, 자사주 매입·소각 등 지분 관련 자금조달. 단순 주가 움직임·실적 뉴스는 제외.
   DCM=채권 자본시장 거래만: 회사채·금융채·ABS 발행, 채권 수요예측·금리 결정 등 부채 자금조달. 금리·채권시장 시황 일반 뉴스는 제외.
   IPO=기업공개만: 공모주 청약·수요예측, 상장 심사·예비심사, 상장일·공모가 확정. 이미 상장된 기업의 일반 뉴스는 제외.
@@ -353,9 +361,11 @@ def validate_curation(raw_text, headlines):
                       file=sys.stderr)
                 continue
             out.append({"title": h["title"], "url": h["url"],
+                        "published": h.get("published", ""),
                         "summary": str(it.get("summary", "")).strip()})
             if len(out) >= limit:
                 break
+        out.sort(key=lambda x: x.get("published", ""), reverse=True)
         return out
     summary = [str(s).strip() for s in data.get("summary", []) if str(s).strip()][:3]
     deals = [{"category": c, "items": pick((data.get("deals") or {}).get(c), 2, c)}
