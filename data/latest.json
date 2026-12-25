@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-26T00:57:58.277849+09:00",
+  "generated_at": "2026-12-26T07:08:38.437502+09:00",
   "target_date": "2026-12-24",
   "backfill_business_days": 10,
   "sources": {
@@ -1056,11 +1056,6 @@
   "failed_columns": {},
   "pending_cells": {},
   "admitted_this_run": {
-    "해외주요국증시/상해종합": [
-      "2026-12-25"
-    ]
-  },
-  "held_intraday": {
     "환율/달러/원": [
       "2026-12-25"
     ],
@@ -1077,6 +1072,7 @@
       "2026-12-25"
     ]
   },
+  "held_intraday": {},
   "carried_by_calendar": {},
   "warnings": [],
   "errors": []
