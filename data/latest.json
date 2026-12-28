@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-29T04:24:49.363137+09:00",
-  "target_date": "2026-12-25",
+  "generated_at": "2026-12-29T08:17:27.839204+09:00",
+  "target_date": "2026-12-28",
   "backfill_business_days": 10,
   "sources": {
     "미국증시/Dow Jones": "Yahoo Finance ^DJI",
@@ -52,6 +52,20 @@
         "VIX"
       ],
       "rows": [
+        {
+          "date": "2026-12-28",
+          "values": {
+            "Dow Jones": 50481.92,
+            "Nasdaq": 25090.63,
+            "S&P 500": 7418.97,
+            "Phili 반도체": 9825.07,
+            "Russell 2000": 2692.19,
+            "VIX": 15.43
+          },
+          "carried_forward": false,
+          "carried_columns": [],
+          "pending_columns": []
+        },
         {
           "date": "2026-12-25",
           "values": {
@@ -184,20 +198,6 @@
           "carried_forward": false,
           "carried_columns": [],
           "pending_columns": []
-        },
-        {
-          "date": "2026-12-14",
-          "values": {
-            "Dow Jones": 48499.55,
-            "Nasdaq": 23308.75,
-            "S&P 500": 6984.58,
-            "Phili 반도체": 8886.08,
-            "Russell 2000": 2620.58,
-            "VIX": 24.61
-          },
-          "carried_forward": false,
-          "carried_columns": [],
-          "pending_columns": []
         }
       ]
     },
@@ -212,6 +212,29 @@
         "대만"
       ],
       "rows": [
+        {
+          "date": "2026-12-28",
+          "values": {
+            "유로스톡스50": 6290.64,
+            "영국": 10938.0,
+            "상해종합": null,
+            "항셍": null,
+            "홍콩 H": null,
+            "Nikkei 225": null,
+            "대만": null
+          },
+          "carried_forward": true,
+          "carried_columns": [
+            "영국"
+          ],
+          "pending_columns": [
+            "상해종합",
+            "항셍",
+            "홍콩 H",
+            "Nikkei 225",
+            "대만"
+          ]
+        },
         {
           "date": "2026-12-25",
           "values": {
@@ -352,21 +375,6 @@
           "carried_forward": false,
           "carried_columns": [],
           "pending_columns": []
-        },
-        {
-          "date": "2026-12-14",
-          "values": {
-            "유로스톡스50": 6075.15,
-            "영국": 10757.7,
-            "상해종합": 3632.58,
-            "항셍": 22332.37,
-            "홍콩 H": 7587.75,
-            "Nikkei 225": 58683.56,
-            "대만": 37028.17
-          },
-          "carried_forward": false,
-          "carried_columns": [],
-          "pending_columns": []
         }
       ]
     },
@@ -379,6 +387,19 @@
         "K밸류업"
       ],
       "rows": [
+        {
+          "date": "2026-12-28",
+          "values": {
+            "KOSPI": 5139.09,
+            "KOSPI 200": 784.95,
+            "KOSDAQ": 737.7,
+            "KOSDAQ 150": 1183.81,
+            "K밸류업": 2475.87
+          },
+          "carried_forward": false,
+          "carried_columns": [],
+          "pending_columns": []
+        },
         {
           "date": "2026-12-25",
           "values": {
@@ -501,19 +522,6 @@
           "carried_forward": false,
           "carried_columns": [],
           "pending_columns": []
-        },
-        {
-          "date": "2026-12-14",
-          "values": {
-            "KOSPI": 5131.24,
-            "KOSPI 200": 785.42,
-            "KOSDAQ": 734.17,
-            "KOSDAQ 150": 1186.49,
-            "K밸류업": 2449.57
-          },
-          "carried_forward": false,
-          "carried_columns": [],
-          "pending_columns": []
         }
       ]
     },
@@ -526,6 +534,19 @@
         "CP91"
       ],
       "rows": [
+        {
+          "date": "2026-12-28",
+          "values": {
+            "KR 2Y": 3.566,
+            "KR 3Y": 3.47,
+            "KR 10Y": 3.627,
+            "SB 3Y(AA-)": 4.139,
+            "CP91": 3.89
+          },
+          "carried_forward": false,
+          "carried_columns": [],
+          "pending_columns": []
+        },
         {
           "date": "2026-12-25",
           "values": {
@@ -648,19 +669,6 @@
           "carried_forward": false,
           "carried_columns": [],
           "pending_columns": []
-        },
-        {
-          "date": "2026-12-14",
-          "values": {
-            "KR 2Y": 3.662,
-            "KR 3Y": 3.558,
-            "KR 10Y": 3.623,
-            "SB 3Y(AA-)": 4.249,
-            "CP91": 3.97
-          },
-          "carried_forward": false,
-          "carried_columns": [],
-          "pending_columns": []
         }
       ]
     },
@@ -672,6 +680,18 @@
         "US 30Y"
       ],
       "rows": [
+        {
+          "date": "2026-12-28",
+          "values": {
+            "US 2Y": 4.85,
+            "US 5Y": 4.87,
+            "US 10Y": 5.04,
+            "US 30Y": 5.44
+          },
+          "carried_forward": false,
+          "carried_columns": [],
+          "pending_columns": []
+        },
         {
           "date": "2026-12-25",
           "values": {
@@ -784,18 +804,6 @@
           "carried_forward": false,
           "carried_columns": [],
           "pending_columns": []
-        },
-        {
-          "date": "2026-12-14",
-          "values": {
-            "US 2Y": 4.72,
-            "US 5Y": 4.7,
-            "US 10Y": 4.86,
-            "US 30Y": 5.24
-          },
-          "carried_forward": false,
-          "carried_columns": [],
-          "pending_columns": []
         }
       ]
     },
@@ -808,6 +816,19 @@
         "달러/엔"
       ],
       "rows": [
+        {
+          "date": "2026-12-28",
+          "values": {
+            "달러/원": 1338.01,
+            "유로/원": 1427.0,
+            "엔/원": 8.203,
+            "유로/달러": 1.0672,
+            "달러/엔": 162.64
+          },
+          "carried_forward": false,
+          "carried_columns": [],
+          "pending_columns": []
+        },
         {
           "date": "2026-12-25",
           "values": {
@@ -924,19 +945,6 @@
           "carried_forward": false,
           "carried_columns": [],
           "pending_columns": []
-        },
-        {
-          "date": "2026-12-14",
-          "values": {
-            "달러/원": 1323.32,
-            "유로/원": 1382.29,
-            "엔/원": 8.1983,
-            "유로/달러": 1.0785,
-            "달러/엔": 161.41
-          },
-          "carried_forward": false,
-          "carried_columns": [],
-          "pending_columns": []
         }
       ]
     },
@@ -949,6 +957,19 @@
         "구리"
       ],
       "rows": [
+        {
+          "date": "2026-12-28",
+          "values": {
+            "WTI": 80.14,
+            "Brent": 87.99,
+            "천연가스": 2.768,
+            "Gold": 3606.1,
+            "구리": 5.473
+          },
+          "carried_forward": false,
+          "carried_columns": [],
+          "pending_columns": []
+        },
         {
           "date": "2026-12-25",
           "values": {
@@ -1071,62 +1092,30 @@
           "carried_forward": false,
           "carried_columns": [],
           "pending_columns": []
-        },
-        {
-          "date": "2026-12-14",
-          "values": {
-            "WTI": 77.52,
-            "Brent": 84.78,
-            "천연가스": 3.939,
-            "Gold": 3689.6,
-            "구리": 5.235
-          },
-          "carried_forward": false,
-          "carried_columns": [],
-          "pending_columns": []
         }
       ]
     }
   },
   "skipped_dates": {},
   "failed_columns": {},
-  "pending_cells": {},
-  "admitted_this_run": {
-    "해외주요국증시/유로스톡스50": [
+  "pending_cells": {
+    "해외주요국증시/상해종합": [
       "2026-12-28"
     ],
-    "국내증시/KOSPI": [
+    "해외주요국증시/항셍": [
       "2026-12-28"
     ],
-    "국내증시/KOSPI 200": [
+    "해외주요국증시/홍콩 H": [
       "2026-12-28"
     ],
-    "국내증시/KOSDAQ": [
+    "해외주요국증시/Nikkei 225": [
       "2026-12-28"
     ],
-    "국내증시/KOSDAQ 150": [
-      "2026-12-28"
-    ],
-    "국내증시/K밸류업": [
-      "2026-12-28"
-    ],
-    "국내채권/KR 2Y": [
-      "2026-12-28"
-    ],
-    "국내채권/KR 3Y": [
-      "2026-12-28"
-    ],
-    "국내채권/KR 10Y": [
-      "2026-12-28"
-    ],
-    "국내채권/SB 3Y(AA-)": [
-      "2026-12-28"
-    ],
-    "국내채권/CP91": [
+    "해외주요국증시/대만": [
       "2026-12-28"
     ]
   },
-  "held_intraday": {
+  "admitted_this_run": {
     "미국증시/Dow Jones": [
       "2026-12-28"
     ],
@@ -1143,6 +1132,18 @@
       "2026-12-28"
     ],
     "미국증시/VIX": [
+      "2026-12-28"
+    ],
+    "미국채/US 2Y": [
+      "2026-12-28"
+    ],
+    "미국채/US 5Y": [
+      "2026-12-28"
+    ],
+    "미국채/US 10Y": [
+      "2026-12-28"
+    ],
+    "미국채/US 30Y": [
       "2026-12-28"
     ],
     "환율/달러/원": [
@@ -1176,12 +1177,11 @@
       "2026-12-28"
     ]
   },
+  "held_intraday": {},
   "carried_by_calendar": {
-    "미국증시/S&P 500": [
-      "2026-12-25"
-    ],
     "해외주요국증시/영국": [
-      "2026-12-25"
+      "2026-12-25",
+      "2026-12-28"
     ],
     "해외주요국증시/항셍": [
       "2026-12-25"
@@ -1191,26 +1191,10 @@
     ],
     "해외주요국증시/대만": [
       "2026-12-25"
-    ],
-    "미국채/US 10Y": [
-      "2026-12-25"
-    ],
-    "원자재/WTI": [
-      "2026-12-25"
-    ],
-    "원자재/Brent": [
-      "2026-12-25"
-    ],
-    "원자재/천연가스": [
-      "2026-12-25"
-    ],
-    "원자재/Gold": [
-      "2026-12-25"
-    ],
-    "원자재/구리": [
-      "2026-12-25"
     ]
   },
-  "warnings": [],
+  "warnings": [
+    "해외주요국증시: 목표일 2026-12-28 부분 게시 — 대기 상해종합, 항셍, 홍콩 H, Nikkei 225, 대만. 다음 실행에서 그 칸만 채워진다."
+  ],
   "errors": []
 }
