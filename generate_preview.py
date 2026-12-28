@@ -15,6 +15,13 @@ GitHub Actions 안에서 돌며 docs/preview-gemini.html 만 만든다.
   GEMINI_MODEL 환경변수로 바꿀 수 있고 기본값 gemini-3.8-flash.
 - Gemini에게는 기사 "번호"만 고르게 한다. 제목·링크는 원본에서 가져오므로
   링크 환각이 구조적으로 불가능하다.
+- 신선도 게이트: latest.json 기준일(또는 직전 행)에 대기(pending)·실패 칸이
+  있으면 옛 종가가 새 날짜로 나가는 것을 막기 위해 프리뷰를 덮어쓰지 않고
+  중단한다(2026-12-23/24 아시아 지수 사고). 휴장 이월(carried)은 정상
+  게시값이라 로그에만 남긴다.
+- 중복 제거: 이전 두 보고서일(docs/<date>.html·index.html·기존 프리뷰)에
+  실린 제목/URL은 헤드라인 단계에서 빼고, 선별 단계에서도 다시 거른다
+  (2026-12-28 Real Asset 반복 사고).
 
 표준 라이브러리 + pykrx(KRX 지수 히스토리, 없으면 store 폴백).
 사용법:
@@ -179,6 +186,151 @@ def collect_headlines():
     return out[:HEADLINE_CAP]
 
 
+# ── 이전 두 보고서일 중복 제거 ────────────────────────────────────
+# Actions checkout에는 docs/ 전체가 들어 있다. 라이브 dated 페이지
+# (docs/<date>.html, index.html)는 var DATA = {...} JSON을, 기존 프리뷰
+# (docs/preview-gemini.html)는 서버 렌더된 item-title 앵커를 담고 있어
+# 둘 다 런타임에 파싱할 수 있다. 보고서일 단위로 합집합을 만들고 최근
+# 두 보고서일만 기준으로 삼는다. 오늘 날짜 프리뷰(같은 날 재실행)는
+# 자기 자신과 중복 판정하지 않도록 제외한다.
+def _norm_title(title):
+    return re.sub(r"[^0-9a-z가-힣]", "", html.unescape(str(title or "")).lower())
+
+
+def _norm_url(url):
+    u = html.unescape(str(url or "")).strip()
+    try:
+        p = urllib.parse.urlsplit(u)
+    except ValueError:
+        return u.lower()
+    # Google 뉴스 RSS 링크는 같은 기사라도 수집마다 달라질 수 있어
+    # 제목 정규화가 1차 기준이고, URL은 추적 파라미터만 걷어낸 보조 기준이다.
+    query = [(k, v) for k, v in urllib.parse.parse_qsl(p.query)
+             if not k.lower().startswith("utm_")]
+    return urllib.parse.urlunsplit(
+        (p.scheme.lower(), p.netloc.lower(), p.path.rstrip("/"),
+         urllib.parse.urlencode(query), ""))
+
+
+def _item_keys(title, url):
+    keys = set()
+    t = _norm_title(title)
+    if t:
+        keys.add(("title", t))
+    u = _norm_url(url)
+    if u:
+        keys.add(("url", u))
+    return keys
+
+
+def _items_from_data_html(text):
+    """라이브 페이지 var DATA = {...} -> (reportDate, [(title, url)]) 또는 None."""
+    m = re.search(r"var DATA\s*=\s*", text)
+    if not m:
+        return None
+    try:
+        data, _ = json.JSONDecoder().raw_decode(text[m.end():])
+    except (json.JSONDecodeError, ValueError):
+        return None
+    items = []
+    for n in data.get("news") or []:
+        if isinstance(n, dict):
+            items.append((n.get("title", ""), n.get("url", "")))
+    for g in data.get("deals") or []:
+        for n in (g.get("items") or []) if isinstance(g, dict) else []:
+            if isinstance(n, dict):
+                items.append((n.get("title", ""), n.get("url", "")))
+    return data.get("reportDate", ""), items
+
+
+def _items_from_preview_html(text):
+    """프리뷰 페이지(서버 렌더) -> (reportDate, [(title, url)]). item-title만."""
+    m = re.search(r"(\d{4})년 (\d{1,2})월 (\d{1,2})일", text)
+    date = (f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+            if m else "")
+    items = []
+    for href, title in re.findall(
+            r'<a class="item-title" href="([^"]+)"[^>]*>(.*?)</a>', text, re.S):
+        t = re.sub(r"\s+", " ",
+                   html.unescape(re.sub(r"<[^>]+>", " ", title))).strip()
+        items.append((t, html.unescape(href)))
+    return date, items
+
+
+def load_previous_item_keys(docs_dir, report_date, preview_path=""):
+    """이전 두 보고서일에 실린 기사 제목/URL 키 집합. 실패해도 죽지 않는다
+    (기준을 못 읽으면 경고 로그를 남기고 중복 제거 없이 진행)."""
+    docs = Path(docs_dir)
+    editions = {}  # date -> {"sources": [...], "keys": set, "count": int}
+
+    def add(date, items, source):
+        if not date or date >= report_date or not items:
+            return
+        e = editions.setdefault(date, {"sources": [], "keys": set(), "count": 0})
+        e["sources"].append(source)
+        e["count"] += len(items)
+        for title, url in items:
+            e["keys"] |= _item_keys(title, url)
+
+    def read(path):
+        try:
+            return path.read_text(encoding="utf-8", errors="ignore")
+        except OSError as e:
+            print(f"[warn] 이전 보고서 읽기 실패 ({path}): {e}", file=sys.stderr)
+            return ""
+
+    if docs.is_dir():
+        for p in sorted(docs.glob("????-??-??.html")):
+            parsed = _items_from_data_html(read(p))
+            if parsed:
+                add(parsed[0] or p.stem, parsed[1], p.name)
+            else:
+                print(f"[warn] 이전 보고서 파싱 실패: {p}", file=sys.stderr)
+        index = docs / "index.html"
+        if index.is_file():
+            parsed = _items_from_data_html(read(index))
+            if parsed:
+                add(parsed[0], parsed[1], "index.html")
+    previews = []
+    for cand in (Path(preview_path) if preview_path else None,
+                 docs / "preview-gemini.html"):
+        if cand is not None and cand not in previews:
+            previews.append(cand)
+    for preview in previews:
+        if preview.is_file():
+            date, items = _items_from_preview_html(read(preview))
+            add(date, items, preview.name)
+            break  # 기존 프리뷰는 한 파일만 기준
+    chosen = sorted(editions, reverse=True)[:2]
+    keys = set()
+    for d in chosen:
+        keys |= editions[d]["keys"]
+    print("중복 제거 기준 이전 보고서: " + (
+        ", ".join(f"{d}({'+'.join(editions[d]['sources'])}, "
+                  f"{editions[d]['count']}건)" for d in chosen) or "없음"),
+        file=sys.stderr)
+    return keys
+
+
+def filter_previous_headlines(headlines, previous_keys):
+    """이전 두 보고서일 반복 기사를 Gemini 후보에서 아예 뺀다.
+    선별 후 제거하면 카테고리가 비지만, 후보에서 빼면 Gemini가
+    다음 후보를 고를 수 있다."""
+    if not previous_keys:
+        return headlines
+    kept, removed = [], []
+    for h in headlines:
+        target = (removed if _item_keys(h.get("title", ""), h.get("url", ""))
+                  & previous_keys else kept)
+        target.append(h)
+    for h in removed:
+        print(f"[dedup] 이전 보고서 반복 제외: {h['title']}", file=sys.stderr)
+    if removed:
+        print(f"[dedup] 헤드라인 {len(removed)}건 제외 (이전 두 보고서일 반복)",
+              file=sys.stderr)
+    return kept
+
+
 def _decimals(name, unit):
     if unit == "bp":
         return 3
@@ -258,6 +410,101 @@ def market_tables(latest, store_points=None, target_date=""):
         if out_rows:
             tables[area] = {"title": title, "unit": unit, "asOf": as_of, "rows": out_rows}
     return tables
+
+
+# ── 기준일 신선도 게이트 ──────────────────────────────────────────
+# 대기(pending) 칸은 latest.json에서 null인데 market_tables가 store의
+# 옛 값을 끌어와 새 보고서 날짜 아래 옛 종가·전일비를 조용히 찍었다
+# (2026-12-23 아시아 5개, 2026-12-24 Nikkei 225 — 12/21 값이 12/22·12/23
+# 종가로 게시되고 다른 아시아 1D%도 12/21 기준으로 벌어졌다).
+# 직접 재수집으로 패치하지 않는다: Yahoo는 Actions 데이터센터 IP에서
+# 막혀 있고(국내 지수 주석 참조), 아시아 지수·환율 교차환율에 대해 이
+# 생성기가 검증한 대체 소스가 없어 틀린 숫자를 새로 만들 위험이 크다.
+# 대신 발행을 멈춘다. 워크플로의 commit 단계는 생성 실패 시 돌지
+# 않으므로 기존 프리뷰가 그대로 남고, ::error:: 로그가 결함을 드러낸다.
+# carried_columns(휴장 이월)는 수집기가 캘린더/소스 통과로 판정한 정상
+# 게시값이라 막지 않고 로그에만 남긴다.
+def check_market_freshness(latest, target_date):
+    """(defects, carried) — 표시되는 모든 표·컬럼을 기준일 기준으로 검사."""
+    defects, carried = [], []
+    tables = latest.get("tables") or {}
+    failed = latest.get("failed_columns") or {}
+    if not target_date:
+        return ["latest.json에 target_date가 없음"], carried
+    for _area, keys, _title, _unit in TABLE_ORDER:
+        for key in keys:
+            t = tables.get(key) or {}
+            rows = sorted(t.get("rows") or [],
+                          key=lambda r: r.get("date", ""), reverse=True)
+            cols = t.get("columns") or (
+                list(rows[0].get("values", {})) if rows else [])
+            if not rows or not cols:
+                defects.append(f"{key}: 표/행 없음 (수집 미완료)")
+                continue
+            target_row = next(
+                (r for r in rows if r.get("date") == target_date), None)
+            if target_row is None:
+                defects.append(
+                    f"{key}: 기준일 {target_date} 행 없음 "
+                    f"(최신 행 {rows[0].get('date')}) — 앵커 미수신으로 "
+                    "행이 보류된 상태라 옛 종가가 나갈 수 있어 중단")
+                continue
+            prev_row = next(
+                (r for r in rows if r.get("date", "") < target_date), None)
+            for col in cols:
+                if col in (failed.get(key) or {}):
+                    defects.append(
+                        f"{key}/{col}: 수집 실패 컬럼(failed_columns) — "
+                        "옛 store 값으로 메워 게시하지 않음")
+                elif (col in (target_row.get("pending_columns") or [])
+                        or (target_row.get("values") or {}).get(col) is None):
+                    defects.append(
+                        f"{key}/{col}: 기준일 {target_date} 대기(pending) 칸 "
+                        "— 옛 종가가 새 날짜로 나갈 수 있어 중단")
+                elif (prev_row is not None
+                        and col in (prev_row.get("pending_columns") or [])):
+                    defects.append(
+                        f"{key}/{col}: 직전 행 {prev_row.get('date')} "
+                        "대기(pending) 칸 — 1D 변동 기준이 이틀치로 "
+                        "벌어져 중단")
+                elif col in (target_row.get("carried_columns") or []):
+                    carried.append(f"{key}/{col}")
+    return defects, carried
+
+
+def enforce_market_freshness(latest, target_date, report_date,
+                             allow_pending=False):
+    defects, carried = check_market_freshness(latest, target_date)
+    if carried:
+        print(f"[carried] 휴장 이월 게시값 {len(carried)}칸: "
+              f"{', '.join(carried)}", file=sys.stderr)
+    # 기준일 자체가 오래된 경우(수집 미실행)는 공휴일과 기계적으로
+    # 구분할 수 없어 중단하지 않고 경고만 남긴다(검수 단계 판단).
+    try:
+        start = datetime.strptime(target_date, "%Y-%m-%d").date()
+        end = datetime.strptime(report_date, "%Y-%m-%d").date()
+        gap = sum(1 for i in range(1, (end - start).days)
+                  if (start + timedelta(days=i)).weekday() < 5)
+        if gap:
+            print(f"::warning::시장 데이터 기준일 {target_date}와 보고서일 "
+                  f"{report_date} 사이에 평일 {gap}일이 비어 있음 — "
+                  "수집 지연인지 공휴일인지 확인 필요", file=sys.stderr)
+    except ValueError:
+        pass
+    if not defects:
+        print(f"신선도 게이트 통과: 기준일 {target_date} 전 표시 칸 확정",
+              file=sys.stderr)
+        return
+    for d in defects:
+        print(f"::error::신선도 게이트: {d}", file=sys.stderr)
+    msg = (f"신선도 게이트 실패 {len(defects)}건 — 프리뷰를 덮어쓰지 않고 "
+           "중단한다. 수집(daily.yml) 재실행 후 프리뷰를 다시 돌릴 것. "
+           "결함: " + "; ".join(defects))
+    if allow_pending:
+        print(f"::warning::--allow-pending 지정으로 게이트 무시: {msg}",
+              file=sys.stderr)
+        return
+    raise SystemExit(msg)
 
 
 def build_prompt(headlines, tables, report_date, target_date):
@@ -343,23 +590,33 @@ def _is_real_asset(headline):
     return True
 
 
-def validate_curation(raw_text, headlines):
-    """Gemini JSON 검증. 범위 밖 idx·형식 오류는 버리고, 빈 카테고리는 빈 채로 둔다."""
+def validate_curation(raw_text, headlines, previous_keys=None):
+    """Gemini JSON 검증. 범위 밖 idx·형식 오류는 버리고, 빈 카테고리는 빈 채로 둔다.
+
+    previous_keys(이전 두 보고서일 제목/URL)는 헤드라인 필터를 통과했더라도
+    여기서 다시 거른다. used는 뉴스·딜 전체에서 공유해 같은 기사가
+    두 섹션에 겹쳐 실리지 않게 한다."""
+    previous_keys = previous_keys or set()
     text = raw_text.strip()
     text = re.sub(r"^```(?:json)?|```$", "", text, flags=re.M).strip()
     data = json.loads(text)
+    used = set()
     def pick(items, limit, category=""):
-        out, used = [], set()
+        out = []
         for it in items or []:
             idx = it.get("idx") if isinstance(it, dict) else None
             if not isinstance(idx, int) or not (0 <= idx < len(headlines)) or idx in used:
                 continue
-            used.add(idx)
             h = headlines[idx]
+            if _item_keys(h["title"], h["url"]) & previous_keys:
+                print(f"[dedup] 선별 단계 반복 제외: {h['title']}",
+                      file=sys.stderr)
+                continue
             if category == "Real Asset" and not _is_real_asset(h):
                 print(f"[warn] Real Asset 가드 제외: {h['title']}",
                       file=sys.stderr)
                 continue
+            used.add(idx)
             out.append({"title": h["title"], "url": h["url"],
                         "published": h.get("published", ""),
                         "summary": str(it.get("summary", "")).strip()})
@@ -368,9 +625,10 @@ def validate_curation(raw_text, headlines):
         out.sort(key=lambda x: x.get("published", ""), reverse=True)
         return out
     summary = [str(s).strip() for s in data.get("summary", []) if str(s).strip()][:3]
+    news = pick(data.get("news"), 5)  # 뉴스가 먼저 골라야 딜과 겹칠 때 뉴스가 산다
     deals = [{"category": c, "items": pick((data.get("deals") or {}).get(c), 2, c)}
              for c in DEAL_CATEGORIES]
-    return {"summary": summary, "news": pick(data.get("news"), 5), "deals": deals}
+    return {"summary": summary, "news": news, "deals": deals}
 
 
 # ── 차트 (최근 1년) ──────────────────────────────────────────────
@@ -1210,11 +1468,22 @@ def main():
     ap.add_argument("--out", default="docs/preview-gemini.html")
     ap.add_argument("--fake", action="store_true",
                     help="가짜 헤드라인+가짜 Gemini 응답으로 드라이런")
+    ap.add_argument("--docs-dir", default="docs",
+                    help="이전 보고서(dedup 기준) 디렉터리")
+    ap.add_argument("--allow-pending", action="store_true",
+                    help="신선도 게이트 실패에도 발행 (로컬 디버깅용, "
+                         "워크플로에서는 쓰지 않음)")
     args = ap.parse_args()
 
     latest = json.loads(Path(args.latest).read_text(encoding="utf-8"))
     target_date = latest.get("target_date") or ""
     report_date = datetime.now(KST).strftime("%Y-%m-%d")
+    # 게이트를 네트워크·Gemini 호출보다 먼저 돌린다: 결함이면 프리뷰를
+    # 건드리지 않고 즉시 실패해 기존 파일이 그대로 남는다.
+    enforce_market_freshness(latest, target_date, report_date,
+                             allow_pending=args.allow_pending)
+    previous_keys = load_previous_item_keys(args.docs_dir, report_date,
+                                            args.out)
     store_points = load_store_points(args.store)
     if args.fake and not store_points:
         store_points = fake_store_points(latest, target_date)
@@ -1240,6 +1509,7 @@ def main():
     else:
         headlines = collect_headlines()
         print(f"헤드라인 {len(headlines)}건 수집")
+        headlines = filter_previous_headlines(headlines, previous_keys)
         if not headlines:
             raise SystemExit("헤드라인 수집 0건 — 소스 도달 불가, 발행 중단")
         raw = call_gemini(build_prompt(headlines, tables, report_date, target_date))
@@ -1248,7 +1518,7 @@ def main():
         print("경제지표: " + ", ".join(f"{r['label']} {r['actual']}" for r in econ))
         print("차트 데이터: " + ", ".join(f"{k} {len(v)}건" for k, v in charts.items()))
 
-    curation = validate_curation(raw, headlines)
+    curation = validate_curation(raw, headlines, previous_keys)
     print(f"선별: 뉴스 {len(curation['news'])}건, "
           + ", ".join(f"{g['category']} {len(g['items'])}" for g in curation["deals"]))
     out = Path(args.out)
