@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-31T12:50:55.711092+09:00",
+  "generated_at": "2027-01-01T01:42:54.093863+09:00",
   "target_date": "2026-12-30",
   "backfill_business_days": 10,
   "sources": {
@@ -26,10 +26,6 @@
     "국내채권/KR 10Y": "ECOS 817Y002 국고채(10년)",
     "국내채권/SB 3Y(AA-)": "ECOS 817Y002 회사채(3년, AA-)",
     "국내채권/CP91": "ECOS 817Y002 CP(91일)",
-    "미국채/US 2Y": "U.S. Treasury daily yield curve CSV",
-    "미국채/US 5Y": "U.S. Treasury daily yield curve CSV",
-    "미국채/US 10Y": "U.S. Treasury daily yield curve CSV",
-    "미국채/US 30Y": "U.S. Treasury daily yield curve CSV",
     "환율/달러/원": "Yahoo Finance KRW=X",
     "환율/유로/원": "Yahoo Finance EURKRW=X",
     "환율/엔/원": "Yahoo Finance JPYKRW=X",
@@ -59,7 +55,7 @@
             "Nasdaq": 24729.82,
             "S&P 500": 7331.44,
             "Phili 반도체": 9491.35,
-            "Russell 2000": 2645.17,
+            "Russell 2000": 2645.18,
             "VIX": 16.82
           },
           "carried_forward": false,
@@ -954,11 +950,11 @@
         {
           "date": "2026-12-30",
           "values": {
-            "WTI": 78.88,
-            "Brent": 86.97,
-            "천연가스": 2.761,
-            "Gold": 3580.3,
-            "구리": 6.101
+            "WTI": 76.36,
+            "Brent": 87.03,
+            "천연가스": 2.748,
+            "Gold": 3533.6,
+            "구리": 5.4325
           },
           "carried_forward": false,
           "carried_columns": [],
@@ -1094,33 +1090,45 @@
   "failed_columns": {},
   "pending_cells": {},
   "admitted_this_run": {
-    "해외주요국증시/상해종합": [
-      "2026-12-30"
+    "국내채권/KR 2Y": [
+      "2026-12-31"
     ],
-    "해외주요국증시/항셍": [
-      "2026-12-30"
+    "국내채권/KR 3Y": [
+      "2026-12-31"
     ],
-    "해외주요국증시/홍콩 H": [
-      "2026-12-30"
+    "국내채권/KR 10Y": [
+      "2026-12-31"
     ],
-    "해외주요국증시/Nikkei 225": [
-      "2026-12-30"
+    "국내채권/SB 3Y(AA-)": [
+      "2026-12-31"
     ],
-    "해외주요국증시/대만": [
-      "2026-12-30"
+    "국내채권/CP91": [
+      "2026-12-31"
     ]
   },
   "held_intraday": {
-    "해외주요국증시/상해종합": [
+    "미국증시/Dow Jones": [
       "2026-12-31"
     ],
-    "해외주요국증시/항셍": [
+    "미국증시/Nasdaq": [
       "2026-12-31"
     ],
-    "해외주요국증시/홍콩 H": [
+    "미국증시/S&P 500": [
       "2026-12-31"
     ],
-    "해외주요국증시/대만": [
+    "미국증시/Phili 반도체": [
+      "2026-12-31"
+    ],
+    "미국증시/Russell 2000": [
+      "2026-12-31"
+    ],
+    "미국증시/VIX": [
+      "2026-12-31"
+    ],
+    "해외주요국증시/유로스톡스50": [
+      "2026-12-31"
+    ],
+    "해외주요국증시/영국": [
       "2026-12-31"
     ],
     "환율/달러/원": [
@@ -1137,9 +1145,26 @@
     ],
     "환율/달러/엔": [
       "2026-12-31"
+    ],
+    "원자재/WTI": [
+      "2026-12-31"
+    ],
+    "원자재/Brent": [
+      "2026-12-31"
+    ],
+    "원자재/천연가스": [
+      "2026-12-31"
+    ],
+    "원자재/Gold": [
+      "2026-12-31"
+    ],
+    "원자재/구리": [
+      "2026-12-31"
     ]
   },
   "carried_by_calendar": {},
   "warnings": [],
-  "errors": []
+  "errors": [
+    "미국채: HTTPError: 404 Client Error: Not Found for url: https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/2027/all?type=daily_treasury_yield_curve&field_tdr_date_value=2027&page&_format=csv"
+  ]
 }
