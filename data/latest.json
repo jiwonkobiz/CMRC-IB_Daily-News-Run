@@ -1,5 +1,5 @@
 {
-  "generated_at": "2027-01-01T01:42:54.093863+09:00",
+  "generated_at": "2027-01-01T07:48:21.181534+09:00",
   "target_date": "2026-12-30",
   "backfill_business_days": 10,
   "sources": {
@@ -1090,23 +1090,6 @@
   "failed_columns": {},
   "pending_cells": {},
   "admitted_this_run": {
-    "국내채권/KR 2Y": [
-      "2026-12-31"
-    ],
-    "국내채권/KR 3Y": [
-      "2026-12-31"
-    ],
-    "국내채권/KR 10Y": [
-      "2026-12-31"
-    ],
-    "국내채권/SB 3Y(AA-)": [
-      "2026-12-31"
-    ],
-    "국내채권/CP91": [
-      "2026-12-31"
-    ]
-  },
-  "held_intraday": {
     "미국증시/Dow Jones": [
       "2026-12-31"
     ],
@@ -1162,6 +1145,7 @@
       "2026-12-31"
     ]
   },
+  "held_intraday": {},
   "carried_by_calendar": {},
   "warnings": [],
   "errors": [
