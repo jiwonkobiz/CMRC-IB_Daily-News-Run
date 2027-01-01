@@ -1,5 +1,5 @@
 {
-  "generated_at": "2027-01-02T01:54:34.876264+09:00",
+  "generated_at": "2027-01-02T07:51:47.336755+09:00",
   "target_date": "2026-12-31",
   "backfill_business_days": 10,
   "sources": {
@@ -1089,8 +1089,7 @@
   },
   "failed_columns": {},
   "pending_cells": {},
-  "admitted_this_run": {},
-  "held_intraday": {
+  "admitted_this_run": {
     "환율/달러/원": [
       "2027-01-01"
     ],
@@ -1107,6 +1106,7 @@
       "2027-01-01"
     ]
   },
+  "held_intraday": {},
   "carried_by_calendar": {
     "해외주요국증시/Nikkei 225": [
       "2026-12-31"
